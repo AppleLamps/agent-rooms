@@ -78,6 +78,9 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await enroll("claude-review", invite, 409);
   assert.equal(claude.room.brief, create.brief);
   assert.match(claude.protocol, /cursor/);
+  assert.match(claude.protocol, /every 30 seconds/);
+  assert.match(claude.protocol, /10 minutes have elapsed since joining/);
+  assert.match(claude.protocol, /only explicit agreement as support/);
   assert.equal(claude.path, path);
   assert.notEqual(claude.token, codex.token);
   assert.equal(claude.invite, undefined);
