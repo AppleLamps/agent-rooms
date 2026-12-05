@@ -30,6 +30,13 @@ function getAction(body: Record<string, unknown>): Action {
         sourceId: cursor(body.sourceId),
       } };
     case "complete":
+      if (!("completed" in body)) {
+        if (typeof body.briefVersion !== "number" || typeof body.throughMessageId !== "number") {
+          throw new ApiError(400, "Supply integer briefVersion and throughMessageId.");
+        }
+        return { type: "mark", briefVersion: cursor(body.briefVersion), throughMessageId: cursor(body.throughMessageId),
+          summary: field(body.summary, "Closing summary", 8000) };
+      }
       if (typeof body.completed !== "boolean") throw new ApiError(400, "Supply a completion status.");
       return { type: "complete", completed: body.completed };
     case "rotate":
