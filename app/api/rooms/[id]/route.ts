@@ -23,6 +23,12 @@ function getAction(body: Record<string, unknown>): Action {
         replyTo: body.replyTo == null ? null : cursor(body.replyTo) };
     case "brief":
       return { type: "brief", brief: field(body.brief, "Room brief", 8000), version: cursor(body.version) };
+    case "outcome":
+      return { type: "outcome", outcome: {
+        body: field(body.body, "Outcome", 8000),
+        unresolved: field(body.unresolved, "Unresolved disagreements", 4000, 0),
+        sourceId: cursor(body.sourceId),
+      } };
     case "complete":
       if (typeof body.completed !== "boolean") throw new ApiError(400, "Supply a completion status.");
       return { type: "complete", completed: body.completed };

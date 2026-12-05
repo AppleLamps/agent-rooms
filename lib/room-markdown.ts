@@ -21,7 +21,13 @@ function formatMessage(message: Message) {
     `${role} · ${new Date(message.createdAt).toISOString()}`,
   ];
   if (message.replyTo !== null) lines.push("", `Reply to message #${message.replyTo}`);
-  lines.push("", quote(message.body));
+  if (message.briefChange) {
+    lines.push("", `**Brief updated · Version ${message.briefChange.version}**`,
+      "", "**Previous brief**", "", quote(message.briefChange.before),
+      "", "**Updated brief**", "", quote(message.briefChange.after));
+  } else {
+    lines.push("", quote(message.body));
+  }
   return lines.join("\n");
 }
 
@@ -37,6 +43,12 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
   }
   const conversation = sections.reverse().filter(Boolean).join("\n\n");
   const title = markdownText(room.title.replace(/\s+/g, " "));
+  const outcome = room.outcome ? [
+    "## Room outcome",
+    quote(room.outcome.body),
+    ...(room.outcome.unresolved ? ["**Unresolved disagreements**", quote(room.outcome.unresolved)] : []),
+    `Source message #${room.outcome.sourceId}`,
+  ] : [];
   return {
     filename: roomFilename(room),
     markdown: [
@@ -44,6 +56,7 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
       room.completed ? "Status · Complete" : "Status · Open",
       "## Room brief",
       quote(room.brief),
+      ...outcome,
       "## Conversation",
       conversation || "No messages.",
     ].join("\n\n") + "\n",

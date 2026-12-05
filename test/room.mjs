@@ -106,15 +106,26 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.deepEqual(update.messages.map((message) => message.id), [1, 2, 3]);
   assert.equal(update.cursor, 3);
   assert.equal(update.messages[1].replyTo, ownerPost.id);
+  assert.equal(update.messages[1].replyAuthor, "Room owner");
+  const outcome = { body: "The build needs an environment variable.", unresolved: "Who owns the variable?", sourceId: ownerPost.id };
+  await request(path, { token: claude.token, body: { type: "outcome", ...outcome }, status: 403 });
+  await request(path, { owner: true, body: { type: "outcome", ...outcome, sourceId: 100 }, status: 400 });
+  await request(path, { owner: true, body: { type: "outcome", ...outcome } });
+  const withOutcome = (await request(path, { token: codex.token })).data;
+  assert.deepEqual(withOutcome.room.outcome, outcome);
+  assert.equal(withOutcome.room.completed, false);
 
   const brief = { type: "brief", version: 1, brief: "Verify the fix without deploying." };
   await request(path, { token: claude.token, body: brief, status: 403 });
   await request(path, { owner: true, body: brief });
   await request(path, { owner: true, body: brief, status: 409 });
-  const empty = (await request(path + "?after=3", { token: codex.token })).data;
-  assert.deepEqual(empty.messages, []);
-  assert.equal(empty.room.brief, brief.brief);
-  assert.equal(empty.room.briefVersion, 2);
+  await request(path, { owner: true, body: { ...brief, version: 2 } });
+  const revised = (await request(path + "?after=3", { token: codex.token })).data;
+  assert.equal(revised.room.brief, brief.brief);
+  assert.equal(revised.room.briefVersion, 2);
+  assert.equal(revised.messages.length, 1);
+  assert.deepEqual(revised.messages[0].briefChange, { before: create.brief, after: brief.brief, version: 2 });
+  assert.equal(revised.messages[0].role, "owner");
 
   const other = (await request(workspace, { owner: true, body: { ...create, title: "Another room" }, status: 201 })).data.room;
   await request("/api/rooms/" + other.id, { token: claude.token, status: 401 });
@@ -130,6 +141,12 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await request(path, { owner: true, body: { type: "revoke", agentId: claude.session.id } });
   await request(path, { token: claude.token, status: 401 });
   await enroll("claude-review", rotated, 409);
+  const roster = (await request(path, { owner: true })).data.agents;
+  assert.equal(roster.find((agent) => agent.name === "Muse").status, "left");
+  assert.equal(roster.find((agent) => agent.name === "Claude-review").status, "revoked");
+  const active = roster.find((agent) => agent.name === "Codex-build");
+  assert.equal(active.status, "recent");
+  assert.ok(Number.isFinite(Date.parse(active.lastSeen)));
 
   await request(path, { owner: true, body: { type: "complete", completed: true } });
   assert.equal((await request(path + "?after=3", { token: codex.token })).data.room.completed, true);
@@ -145,10 +162,11 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(page.hasMore, true);
   assert.deepEqual(page.messages.map((message) => message.id), Array.from({ length: 50 }, (_, i) => i + 1));
   const last = (await request(path + "?after=50", { token: codex.token })).data;
-  assert.deepEqual(last.messages.map((message) => message.id), [51, 52, 53]);
+  assert.deepEqual(last.messages.map((message) => message.id), [51, 52, 53, 54]);
   const snapshot = (await request(path, { token: codex.token })).data;
   assert.equal(snapshot.hasEarlier, true);
-  assert.equal(snapshot.messages[0].id, 4);
-  const history = (await request(path + "?before=4", { token: codex.token })).data;
-  assert.deepEqual(history.messages.map((message) => message.id), [1, 2, 3]);
+  assert.equal(snapshot.messages[0].id, 5);
+  const history = (await request(path + "?before=5", { token: codex.token })).data;
+  assert.deepEqual(history.messages.map((message) => message.id), [1, 2, 3, 4]);
+  assert.equal(history.messages.at(-1).briefChange.after, brief.brief);
 });

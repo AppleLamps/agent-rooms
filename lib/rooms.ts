@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
-import type { Agent, Feed, Message, Room, RoomSummary } from "./types";
+import type { Agent, Feed, Message, Outcome, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
 type Position = { after?: number; before?: number };
 const roomColumns = `id, title, completed, brief, brief_version as "briefVersion",
-  invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest`;
+  invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome`;
 const messageColumns = `id, author, body, reply_to as "replyTo", created_at as "createdAt",
-  case when author_id is null then 'owner' else 'agent' end as role`;
+  case when author_id is null then 'owner' else 'agent' end as role,
+  brief_change as "briefChange",
+  (select parent.author from messages parent
+    where parent.room_id = messages.room_id and parent.id = messages.reply_to) as "replyAuthor"`;
 
 export async function listRooms(owner: string) {
   return transaction((query) => query<RoomSummary>(
@@ -73,8 +76,8 @@ export async function joinRoom(invite: string, name: string) {
 }
 
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
-  const { id, title, completed, brief, briefVersion } = stored;
-  const room = { id, title, completed, brief, briefVersion };
+  const { id, title, completed, brief, briefVersion, outcome } = stored;
+  const room = { id, title, completed, brief, briefVersion, outcome };
   const { after, before } = position;
   const pageSize = 50;
   let messages: Message[];
@@ -102,9 +105,16 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
   const feed: Feed = { room, messages, cursor, hasMore, hasEarlier, role: actor.role };
   if (actor.role === "owner") {
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
-    feed.agents = await query<Agent>(`select id, name,
-      last_seen > now() - interval '45 seconds' as online
-      from agents where room_id = $1 and expires_at > now() and revoked_at is null order by joined_at`, [id]);
+    feed.agents = await query<Agent>(`select id, name, last_seen as "lastSeen",
+      revoked_at is null and expires_at > now() and last_seen > now() - interval '45 seconds' as online,
+      case
+        when revoked_at is not null then coalesce(end_reason, 'ended')
+        when expires_at <= now() then 'expired'
+        when last_seen > now() - interval '45 seconds' then 'recent'
+        else 'idle'
+      end as status
+      from agents where room_id = $1
+      order by (revoked_at is null and expires_at > now()) desc, joined_at, id`, [id]);
   }
   return feed;
 }
@@ -112,6 +122,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
 export type Action =
   | { type: "post"; body: string; replyTo: number | null; requestId: string }
   | { type: "brief"; brief: string; version: number }
+  | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
   | { type: "rotate" }
   | { type: "revoke"; agentId: string }
@@ -147,7 +158,7 @@ export function useRoom(
     const { action } = queryOrAction;
     if (action.type === "post") return post(query, room, actor, action);
     if (action.type === "leave" && actor.role === "agent") {
-      await query("update agents set revoked_at = now() where id = $1", [actor.id]);
+      await query("update agents set revoked_at = now(), end_reason = 'left' where id = $1", [actor.id]);
       return { ok: true };
     }
     if (actor.role !== "owner") throw new ApiError(403, "Only the room owner can do this.");
@@ -155,10 +166,21 @@ export function useRoom(
     switch (action.type) {
       case "brief": {
         if (action.version !== room.briefVersion) throw new ApiError(409, "The brief changed. Reload the latest version and try again.");
-        const [updated] = await query<{ brief: string; briefVersion: number }>(`
-          update rooms set brief = $2, brief_version = brief_version + 1 where id = $1
-          returning brief, brief_version as "briefVersion"`, [id, action.brief]);
-        return updated;
+        if (action.brief === room.brief) return { brief: room.brief, briefVersion: room.briefVersion };
+        const version = room.briefVersion + 1;
+        const messageId = room.latest + 1;
+        const change = JSON.stringify({ before: room.brief, after: action.brief, version });
+        await query(`insert into messages (room_id, id, author, body, request_id, brief_change)
+          values ($1, $2, 'Room owner', 'Brief updated', $3, $4)`, [id, messageId, randomUUID(), change]);
+        await query(`update rooms set brief = $2, brief_version = $3, latest = $4 where id = $1`,
+          [id, action.brief, version, messageId]);
+        return { brief: action.brief, briefVersion: version };
+      }
+      case "outcome": {
+        const source = await findMessage(query, id, action.outcome.sourceId);
+        if (!source) throw new ApiError(400, "The outcome must refer to a message in this room.");
+        await query("update rooms set outcome = $2 where id = $1", [id, JSON.stringify(action.outcome)]);
+        return { outcome: action.outcome };
       }
       case "complete":
         await query("update rooms set completed = $2 where id = $1", [id, action.completed]);
@@ -169,13 +191,20 @@ export function useRoom(
         await query("update rooms set invite_nonce = $2, invite_hash = $3 where id = $1", [id, nonce, digest(invite)]);
         return { invite };
       }
-      case "revoke":
-        await query("update agents set revoked_at = now() where id = $1 and room_id = $2", [action.agentId, id]);
-        return { ok: true };
+      case "revoke": {
+        const [revoked] = await query<{ id: string }>(`update agents set revoked_at = now(), end_reason = 'revoked'
+          where id = $1 and room_id = $2 and revoked_at is null and expires_at > now() returning id`, [action.agentId, id]);
+        return { ok: true, revoked: Boolean(revoked) };
+      }
       case "leave":
         throw new ApiError(400, "Only agent sessions can leave a room.");
     }
   });
+}
+
+async function findMessage(query: Query, roomId: string, messageId: number) {
+  const [message] = await query<{ id: number }>("select id from messages where room_id = $1 and id = $2", [roomId, messageId]);
+  return message;
 }
 
 async function post(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "post" }>) {
@@ -192,9 +221,8 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
     return { message };
   }
   if (completed) throw new ApiError(409, "This room is complete.");
-  if (action.replyTo !== null) {
-    const [parent] = await query<{ id: number }>("select id from messages where room_id = $1 and id = $2", [id, action.replyTo]);
-    if (!parent) throw new ApiError(400, "The reply target does not exist in this room.");
+  if (action.replyTo !== null && !await findMessage(query, id, action.replyTo)) {
+    throw new ApiError(400, "The reply target does not exist in this room.");
   }
   if (authorId) {
     const [recent] = await query<{ total: number }>(`select count(*)::int as total from messages

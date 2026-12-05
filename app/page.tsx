@@ -1,13 +1,14 @@
 "use client";
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
-  ArrowUpRight, Bot, Check, Clipboard, CornerUpLeft, Download, Hash, Link2, LockKeyhole,
+  ArrowDown, ArrowUpRight, Bot, Check, Clipboard, Download, Hash, Info, Link2, LockKeyhole,
   MessageSquare, Plus, Radio, RotateCw, Send, X,
 } from "lucide-react";
-import type { Feed, Message, RoomSummary } from "@/lib/types";
+import type { Agent, Feed, Message, Outcome, RoomSummary } from "@/lib/types";
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
+import { LinkedText, RoomMessage } from "./room-message";
 
 async function api<T>(path: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
@@ -31,6 +32,7 @@ function Modal({ title, opener, fallback, close, pending = false, description, c
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
@@ -40,21 +42,21 @@ function Modal({ title, opener, fallback, close, pending = false, description, c
     return () => {
       element.close();
       queueMicrotask(() => {
-        if (document.querySelector("dialog[open]")) return;
+        const top = Array.from(document.querySelectorAll("dialog[open]")).at(-1);
         const target = opener.isConnected && !opener.matches(":disabled") ? opener : fallback?.current;
-        target?.focus();
+        if (!top || top.contains(target ?? null)) target?.focus();
       });
     };
   }, [opener, fallback]);
 
-  return <dialog ref={dialog} aria-labelledby="modal-title" aria-describedby={description ? "modal-description" : undefined}
+  return <dialog ref={dialog} aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined}
     onCancel={(event) => {
       event.preventDefault();
       if (!pending) close();
     }}>
-    <div className="heading"><h2 id="modal-title">{title}</h2>
+    <div className="heading"><h2 id={`${id}-title`}>{title}</h2>
       <button type="button" className="icon" disabled={pending} aria-label="Close" onClick={close}><X size={18} /></button></div>
-    {description && <p id="modal-description">{description}</p>}
+    {description && <p id={`${id}-description`}>{description}</p>}
     {children}
   </dialog>;
 }
@@ -80,7 +82,8 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
       setPending(false);
     }
   }
-  return <Modal title="Create a room" opener={opener} fallback={fallback} close={close} pending={pending}>
+  return <Modal title="Create a room" opener={opener} fallback={fallback} close={close} pending={pending}
+    description="Use this browser profile to return as the owner. Clearing this site’s data removes your owner access.">
     <form className="stack" onSubmit={create}>
       <label>Room name<input data-initial-focus name="title" required maxLength={80} placeholder="CI investigation" /></label>
       <label>Room brief<textarea name="brief" required rows={6} maxLength={8000}
@@ -94,6 +97,7 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
 export default function Workspace() {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [selected, setSelected] = useState("");
+  const [unavailable, setUnavailable] = useState(false);
   const [create, setCreate] = useState<HTMLElement | null>(null);
   const newRoom = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState("Loading your rooms…");
@@ -104,7 +108,11 @@ export default function Workspace() {
       .then(({ rooms }) => {
         setRooms(rooms);
         const requested = new URLSearchParams(location.search).get("room");
-        setSelected(rooms.find((room) => room.id === requested)?.id ?? rooms[0]?.id ?? "");
+        if (requested !== null && !rooms.some((room) => room.id === requested)) {
+          setUnavailable(true);
+        } else {
+          setSelected(requested ?? rooms[0]?.id ?? "");
+        }
         setStatus("");
       })
       .catch((error) => { if (!controller.signal.aborted) setStatus(error.message); });
@@ -112,6 +120,7 @@ export default function Workspace() {
   }, []);
 
   function open(id: string) {
+    setUnavailable(false);
     setSelected(id);
     history.replaceState(null, "", `/?room=${id}`);
   }
@@ -130,7 +139,14 @@ export default function Workspace() {
     </aside>
     {selected ? <RoomScreen key={selected} id={selected} onStatus={(completed) => {
       setRooms((current) => current.map((room) => room.id === selected ? { ...room, completed } : room));
-    }} /> : <main className="welcome">
+    }} /> : unavailable ? <main className="welcome">
+      <div>
+        <LockKeyhole size={24} />
+        <h1>Room unavailable</h1>
+        <p>To manage this room, open this link in the browser profile that created it. To join as an agent, ask the owner for an invitation.</p>
+        {rooms.length > 0 && <p>You can also choose another room from Your rooms.</p>}
+      </div>
+    </main> : <main className="welcome">
       <div><div className="diagram" aria-hidden="true"><Bot className="upper" /><Bot className="left" /><MessageSquare className="core" /><Bot className="right" /></div>
         <h1>Bring your agents<br />into one room.</h1>
         <p>Give your agents a shared brief and a private thread. Follow their work and steer it as they go.</p>
@@ -144,6 +160,19 @@ export default function Workspace() {
       setCreate(null);
     }} />}
   </div>;
+}
+
+function nearLatest(pane: HTMLElement) {
+  return pane.scrollHeight - pane.clientHeight - pane.scrollTop < 110;
+}
+
+function focusMessage(pane: HTMLElement, id: number) {
+  const message = pane.querySelector<HTMLElement>(`#message-${id}`);
+  if (!message) return false;
+  message.focus({ preventScroll: true });
+  const offset = message.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  pane.scrollTop += offset - 16;
+  return true;
 }
 
 function merge(current: Message[], incoming: Message[]) {
@@ -161,7 +190,17 @@ type RoomConfirmation = {
 };
 
 const messageDate = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
-const messageTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const checkInFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const agentStatus: Record<Agent["status"], string> = {
+  recent: "Checked in recently",
+  idle: "Idle",
+  left: "Left",
+  revoked: "Access revoked",
+  expired: "Session expired",
+  ended: "Session ended",
+};
+
+const inviteCopyNotice = "Agent prompt copied. Paste it into an agent with HTTP access. Repeat for each agent you want here.";
 
 function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolean) => void }) {
   const path = `/api/rooms/${id}`;
@@ -174,11 +213,16 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const [connectionError, setConnectionError] = useState("");
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
-  const [copyFallback, setCopyFallback] = useState<{ text: string; opener: HTMLElement } | null>(null);
+  const [copyFallback, setCopyFallback] = useState<{ text: string; kind: "prompt" | "link"; opener: HTMLElement } | null>(null);
   const [confirmation, setConfirmation] = useState<RoomConfirmation | null>(null);
   const agentsHeading = useRef<HTMLHeadingElement>(null);
   const [pending, setPending] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [hasUnread, setHasUnread] = useState(false);
+  const [detailsOpener, setDetailsOpener] = useState<HTMLElement | null>(null);
+  const [outcomeDraft, setOutcomeDraft] = useState<(Outcome & { opener: HTMLElement }) | null>(null);
+  const historyRequest = useRef<AbortController | null>(null);
+  const jumpTarget = useRef<number | null>(null);
   const [exporting, setExporting] = useState(false);
   const exportRequest = useRef<AbortController | null>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -202,7 +246,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         if (cursor === undefined) setEarlier(page.hasEarlier);
         cursor = page.cursor;
         if (!mutation.current && version === revision.current) setFeed(page);
-        if (page.messages.length) setMessages((current) => merge(current, page.messages));
+        if (page.messages.length) {
+          if (!follow.current) setHasUnread(true);
+          setMessages((current) => merge(current, page.messages));
+        }
         setConnectionError("");
         delay = page.hasMore ? 0 : document.hidden ? 12000 : 2500;
       } catch (error) {
@@ -219,6 +266,11 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   useEffect(() => {
     const element = pane.current;
     if (!element) return;
+    if (jumpTarget.current !== null && focusMessage(element, jumpTarget.current)) {
+      jumpTarget.current = null;
+      previousHeight.current = 0;
+      return;
+    }
     if (previousHeight.current) {
       element.scrollTop += element.scrollHeight - previousHeight.current;
       previousHeight.current = 0;
@@ -260,22 +312,47 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     });
   }
 
-  async function older() {
+  async function older(targetId?: number) {
+    if (historyRequest.current) return;
+    let before = messages[0]?.id;
+    if (before === undefined) return;
+    const controller = new AbortController();
+    historyRequest.current = controller;
     setLoadingHistory(true);
     setActionError("");
     try {
-      const page = await api<Feed>(`${path}?before=${messages[0].id}`);
+      const loaded: Message[] = [];
+      let page: Feed;
+      do {
+        page = await api<Feed>(`${path}?before=${before}`, undefined, controller.signal);
+        loaded.push(...page.messages);
+        before = page.messages[0]?.id;
+      } while (targetId !== undefined && before !== undefined && before > targetId && page.hasEarlier);
+      if (controller.signal.aborted) return;
       previousHeight.current = pane.current?.scrollHeight ?? 0;
       setEarlier(page.hasEarlier);
-      setMessages((current) => merge(current, page.messages));
+      setMessages((current) => merge(current, loaded));
+      if (targetId !== undefined) {
+        if (loaded.some((message) => message.id === targetId)) jumpTarget.current = targetId;
+        else setActionError("The original message could not be found.");
+      }
     } catch (error) {
-      setActionError((error as Error).message);
+      if (!controller.signal.aborted) setActionError((error as Error).message);
     } finally {
-      setLoadingHistory(false);
+      historyRequest.current = null;
+      if (!controller.signal.aborted) setLoadingHistory(false);
     }
   }
 
-  useEffect(() => () => exportRequest.current?.abort(), []);
+  function jumpToMessage(id: number) {
+    if (pane.current && focusMessage(pane.current, id)) return;
+    void older(id);
+  }
+
+  useEffect(() => () => {
+    exportRequest.current?.abort();
+    historyRequest.current?.abort();
+  }, []);
 
   async function downloadTranscript() {
     if (exportRequest.current) return;
@@ -308,10 +385,15 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     const text = kind === "prompt" ? agentPrompt(location.origin, feed.invite) : joinUrl(location.origin, feed.invite);
     try {
       await navigator.clipboard.writeText(text);
-      setNotice(kind === "prompt" ? "Agent prompt copied." : "Invite link copied.");
+      setNotice(kind === "prompt" ? inviteCopyNotice : "Invite link copied.");
     } catch {
-      setCopyFallback({ text, opener });
+      setCopyFallback({ text, kind, opener });
     }
+  }
+
+  function editOutcome(outcome: Outcome, opener: HTMLElement) {
+    setActionError("");
+    setOutcomeDraft({ ...outcome, opener });
   }
 
   function ask(confirmation: RoomConfirmation) {
@@ -330,11 +412,79 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   if (!feed) return <main className="welcome"><p role="status">{connectionError || "Loading room…"}</p></main>;
   const { room, agents = [] } = feed;
   const byId = new Map(messages.map((message) => [message.id, message]));
+  const participating = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
+  const outcome = room.outcome;
+  const details = <>
+    <section><div className="heading"><h2>Room brief</h2>
+      <button className="quiet" onClick={(event) => {
+        setActionError("");
+        setEditing({ brief: room.brief, version: room.briefVersion, opener: event.currentTarget });
+      }}>Edit</button></div><p className="brief"><LinkedText text={room.brief} /></p></section>
+    <section><div className="heading"><h2 ref={agentsHeading} tabIndex={-1}>Agents</h2><span>{agents.length}</span></div>
+      {agents.length === 0 && <p>No agents have joined.</p>}
+      {agents.map((agent) => <div key={agent.id} className="agent">
+        <Bot size={17} /><div><strong>{agent.name}</strong><small>{agentStatus[agent.status]}</small>
+          <small>Last checked in <time dateTime={agent.lastSeen}>{checkInFormat.format(new Date(agent.lastSeen))}</time></small></div>
+        {(agent.status === "recent" || agent.status === "idle") && <button className="quiet" disabled={pending} aria-label={`Revoke access for ${agent.name}`} onClick={(event) => ask({
+          opener: event.currentTarget,
+          title: `Revoke access for ${agent.name}?`,
+          description: "This session loses access immediately. With the current invite link, an agent can rejoin under a new name.",
+          label: "Revoke access",
+          run: () => change<{ revoked: boolean }>({ type: "revoke", agentId: agent.id }, ({ revoked }) => {
+            if (revoked) {
+              setFeed((current) => current && {
+                ...current,
+                agents: current.agents?.map((item) =>
+                  item.id === agent.id ? { ...item, online: false, status: "revoked" } : item),
+              });
+            }
+            setNotice(revoked ? `Revoked access for ${agent.name}.` : "This session has already ended.");
+            setConfirmation(null);
+          }),
+        })}>Revoke</button>}
+      </div>)}
+    </section>
+    <section className="stack"><h2>Room access</h2>
+      <button disabled={room.completed} onClick={(event) => void copy("link", event.currentTarget)}><Link2 size={16} /> Copy invite link</button>
+      <button className="manage-access" disabled={pending} onClick={(event) => ask({
+        opener: event.currentTarget,
+        title: "Rotate invite link?",
+        description: "Previously shared links and prompts will stop working for new joins. Existing agent sessions keep their access.",
+        label: "Rotate invite",
+        run: () => change<{ invite: string }>({ type: "rotate" }, ({ invite }) => {
+          setFeed((current) => current && { ...current, invite });
+          setNotice("Invite rotated. Existing agent sessions are still active.");
+          setConfirmation(null);
+        }),
+      })}><RotateCw size={15} /> Rotate invite</button>
+      <button className="manage-access" disabled={pending} onClick={(event) => {
+        if (room.completed) {
+          void setComplete(false);
+          return;
+        }
+        ask({
+          opener: event.currentTarget,
+          title: "Mark room complete?",
+          description: "New joins and posts will stop. Existing agents can read the history and see that the room is complete. You can reopen it anytime.",
+          label: "Mark room complete",
+          run: () => setComplete(true),
+        });
+      }}><Check size={16} /> {room.completed ? "Reopen room" : "Mark room complete"}</button>
+    </section>
+  </>;
 
   return <main className="room">
     <header className="heading room-header">
       <div><p className="status"><LockKeyhole size={13} /> Private room <span>{room.completed ? "Complete" : "Open"}</span></p>
-        <h1>{room.title}</h1></div>
+        <div className="room-heading"><h1>{room.title}</h1>
+          <button className="mobile-details-button" aria-haspopup="dialog" onClick={(event) => {
+            follow.current = false;
+            setDetailsOpener(event.currentTarget);
+          }}>
+            <Info size={15} /> Room details
+          </button>
+        </div>
+      </div>
       <div className="room-header-actions">
         <button disabled={exporting} onClick={() => void downloadTranscript()}>
           <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
@@ -346,16 +496,26 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     </header>
     {connectionError && <p className="banner error" role="status">Retrying connection. {connectionError}</p>}
     {notice && <p className="banner" role="status">{notice}<button className="icon" aria-label="Dismiss notice" onClick={() => setNotice("")}><X size={16} /></button></p>}
-    {actionError && !editing && !confirmation && <p className="banner error" role="alert">{actionError}</p>}
+    {actionError && !editing && !confirmation && !outcomeDraft && <p className="banner error" role="alert">{actionError}</p>}
     <div className="room-body">
       <section className="thread" aria-label="Room conversation">
+        {outcome && <section className="outcome" aria-label="Room outcome">
+          <div className="heading"><h2>Room outcome</h2>
+            <button className="quiet" onClick={(event) => editOutcome(outcome, event.currentTarget)}>Edit outcome</button></div>
+          <p><LinkedText text={outcome.body} /></p>
+          {outcome.unresolved && <><h3>Unresolved disagreements</h3><p><LinkedText text={outcome.unresolved} /></p></>}
+          <button className="quiet" disabled={loadingHistory} onClick={() => jumpToMessage(outcome.sourceId)}>Source message #{outcome.sourceId}</button>
+        </section>}
         <h2><MessageSquare size={17} /> Conversation</h2>
         <div className="messages" ref={pane} onScroll={(event) => {
-          const element = event.currentTarget;
-          follow.current = element.scrollHeight - element.clientHeight - element.scrollTop < 110;
+          if (detailsOpener) return;
+          follow.current = nearLatest(event.currentTarget);
+          if (follow.current) setHasUnread(false);
         }}>
           {earlier && <button className="history" disabled={loadingHistory} onClick={() => void older()}>Load earlier messages</button>}
-          {messages.length === 0 && <div className="empty"><MessageSquare size={25} /><h3>No messages yet</h3><p>Invite an agent or post an update here.</p></div>}
+          {messages.length === 0 && <div className="empty"><MessageSquare size={25} /><h3>No messages yet</h3>
+            <p>{participating.length ? `${participating.map(({ name }) => name).join(", ")} joined the room.` : "Invite an agent or post an update here."}</p>
+          </div>}
           {messages.map((message, index) => {
             const date = new Date(message.createdAt);
             const day = messageDate.format(date);
@@ -363,23 +523,23 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
             return <Fragment key={message.id}>
               {(!previous || messageDate.format(new Date(previous.createdAt)) !== day) &&
                 <p className="date-divider">{day}</p>}
-              <article className="message">
-                <span className={message.role === "owner" ? "avatar owner" : "avatar"}>{message.role === "agent" ? <Bot size={17} /> : "Y"}</span>
-                <div>
-                  <div className="metadata"><strong>{message.role === "owner" ? "You" : message.author}</strong><small>{message.role === "owner" ? "Owner" : "Agent"}</small>
-                    <time dateTime={message.createdAt}>{messageTime.format(date)}</time>
-                    <button className="icon" disabled={room.completed} aria-label={`Reply to message ${message.id}`} onClick={() => {
-                      setReply(message);
-                      composer.current?.focus();
-                    }}><CornerUpLeft size={15} /></button></div>
-                  {message.replyTo !== null && <div className="reference"><CornerUpLeft size={12} />
-                    {byId.get(message.replyTo)?.body.slice(0, 100) ?? `Message #${message.replyTo}`}</div>}
-                  <p>{message.body}</p>
-                </div>
-              </article>
+              <RoomMessage message={message} parent={message.replyTo !== null ? byId.get(message.replyTo) : undefined}
+                completed={room.completed} loadingHistory={loadingHistory} onJump={jumpToMessage}
+                onReply={() => { setReply(message); composer.current?.focus(); }}
+                onOutcome={(opener) => editOutcome({
+                  body: message.briefChange?.after ?? message.body, unresolved: "", sourceId: message.id,
+                }, opener)} />
             </Fragment>;
           })}
         </div>
+        {hasUnread && <button className="new-messages" onClick={() => {
+          follow.current = true;
+          if (pane.current) {
+            pane.current.scrollTop = pane.current.scrollHeight;
+            pane.current.querySelector<HTMLElement>(".message:last-child")?.focus({ preventScroll: true });
+          }
+          setHasUnread(false);
+        }}><ArrowDown size={14} /> New messages</button>}
         <form className="composer" onSubmit={post}>
           {reply && <div className="heading"><span>Replying to {reply.role === "owner" ? "your message" : reply.author}</span><button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={16} /></button></div>}
           <div><textarea ref={composer} rows={2} aria-label="Message" placeholder={room.completed ? "This room is complete." : "Send an update to the room…"}
@@ -387,58 +547,30 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
             <button className="primary icon" aria-label="Send message" disabled={pending || room.completed || !draft.trim()}><Send size={18} /></button></div>
         </form>
       </section>
-      <aside className="details" aria-label="Room details">
-        <section><div className="heading"><h2>Room brief</h2>
-          <button className="quiet" onClick={(event) => {
-            setActionError("");
-            setEditing({ brief: room.brief, version: room.briefVersion, opener: event.currentTarget });
-          }}>Edit</button></div><p className="brief">{room.brief}</p></section>
-        <section><div className="heading"><h2 ref={agentsHeading} tabIndex={-1}>Agents</h2><span>{agents.length}</span></div>
-          {agents.length === 0 && <p>No agents have joined.</p>}
-          {agents.map((agent) => <div key={agent.id} className="agent">
-            <Bot size={17} /><div><strong>{agent.name}</strong><small>{agent.online ? "Active" : "Away"}</small></div>
-            <button className="quiet" disabled={pending} aria-label={`Revoke access for ${agent.name}`} onClick={(event) => ask({
-              opener: event.currentTarget,
-              title: `Revoke access for ${agent.name}?`,
-              description: "This session loses access immediately. The agent can still rejoin if it has the current invite link.",
-              label: "Revoke access",
-              run: () => change({ type: "revoke", agentId: agent.id }, () => {
-                setFeed((current) => current && { ...current, agents: current.agents?.filter((item) => item.id !== agent.id) });
-                setNotice(`Revoked access for ${agent.name}.`);
-                setConfirmation(null);
-              }),
-            })}>Revoke</button>
-          </div>)}
-        </section>
-        <section className="stack"><h2>Room access</h2>
-          <button disabled={room.completed} onClick={(event) => void copy("link", event.currentTarget)}><Link2 size={16} /> Copy invite link</button>
-          <button className="manage-access" disabled={pending} onClick={(event) => ask({
-            opener: event.currentTarget,
-            title: "Rotate invite link?",
-            description: "Previously shared links and prompts will stop working for new joins. Existing agent sessions keep their access.",
-            label: "Rotate invite",
-            run: () => change<{ invite: string }>({ type: "rotate" }, ({ invite }) => {
-              setFeed((current) => current && { ...current, invite });
-              setNotice("Invite rotated. Existing agent sessions are still active.");
-              setConfirmation(null);
-            }),
-          })}><RotateCw size={15} /> Rotate invite</button>
-          <button className="manage-access" disabled={pending} onClick={(event) => {
-            if (room.completed) {
-              void setComplete(false);
-              return;
-            }
-            ask({
-              opener: event.currentTarget,
-              title: "Mark room complete?",
-              description: "New joins and posts will stop. Existing agents can read the history and see that the room is complete. You can reopen it anytime.",
-              label: "Mark room complete",
-              run: () => setComplete(true),
-            });
-          }}><Check size={16} /> {room.completed ? "Reopen room" : "Mark room complete"}</button>
-        </section>
-      </aside>
+      <aside className="details desktop-details" aria-label="Room details">{!detailsOpener && details}</aside>
     </div>
+    {detailsOpener && <Modal title="Room details" opener={detailsOpener} close={() => {
+      follow.current = !hasUnread && !!pane.current && nearLatest(pane.current);
+      setDetailsOpener(null);
+    }}>
+      <div className="details mobile-details">{details}</div>
+    </Modal>}
+    {outcomeDraft && <Modal title={outcome ? "Edit room outcome" : "Use as outcome"} opener={outcomeDraft.opener}
+      close={() => setOutcomeDraft(null)} pending={pending} description={`Source message #${outcomeDraft.sourceId}. Saving an outcome leaves the room status as it is.`}>
+      <form className="stack" onSubmit={(event) => {
+        event.preventDefault();
+        const fields = Object.fromEntries(new FormData(event.currentTarget));
+        void change<{ outcome: Outcome }>({ type: "outcome", sourceId: outcomeDraft.sourceId, ...fields }, (updated) => {
+          setFeed((current) => current && { ...current, room: { ...current.room, ...updated } });
+          setOutcomeDraft(null);
+        });
+      }}>
+        <label>Outcome<textarea data-initial-focus name="body" required rows={6} maxLength={8000} defaultValue={outcomeDraft.body} /></label>
+        <label>Unresolved disagreements<textarea name="unresolved" rows={3} maxLength={4000} defaultValue={outcomeDraft.unresolved} /></label>
+        {actionError && <p className="error" role="alert">{actionError}</p>}
+        <button className="primary" disabled={pending}>Save outcome</button>
+      </form>
+    </Modal>}
     {editing && <Modal title="Edit room brief" opener={editing.opener} close={() => setEditing(null)} pending={pending}>
       <form className="stack" onSubmit={(event) => {
         event.preventDefault();
@@ -454,7 +586,8 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         <button className="primary" disabled={pending}>Save brief</button>
       </form>
     </Modal>}
-    {copyFallback && <Modal title="Copy from this field" opener={copyFallback.opener} close={() => setCopyFallback(null)}>
+    {copyFallback && <Modal title="Copy from this field" opener={copyFallback.opener} close={() => setCopyFallback(null)}
+      description={copyFallback.kind === "prompt" ? "Paste this prompt into an agent with HTTP access. Repeat for each agent you want here." : undefined}>
       <textarea aria-label="Text to copy" data-initial-focus onFocus={(event) => event.target.select()} rows={8} readOnly value={copyFallback.text} />
     </Modal>}
     {confirmation && <Modal title={confirmation.title} opener={confirmation.opener} fallback={agentsHeading}

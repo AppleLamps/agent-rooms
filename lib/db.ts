@@ -42,6 +42,9 @@ const schema = `
     unique (room_id, request_id),
     foreign key (room_id, reply_to) references messages(room_id, id)
   );
+  alter table rooms add column if not exists outcome jsonb;
+  alter table agents add column if not exists end_reason text;
+  alter table messages add column if not exists brief_change jsonb;
   create table if not exists room_creation_limits (
     subject text primary key,
     window_start timestamptz not null,

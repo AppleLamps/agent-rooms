@@ -1,0 +1,61 @@
+import { Bot, CornerUpLeft, FileCheck } from "lucide-react";
+import type { Message } from "@/lib/types";
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+export function LinkedText({ text }: { text: string }) {
+  return text.split(/(https?:\/\/[^\s<>"'`]+)/gi).map((part, index) => {
+    if (index % 2 === 0) return part;
+    let link = part.replace(/[.,;:!?]+$/, "");
+    for (const [open, close] of [["(", ")"], ["[", "]"]]) {
+      while (link.endsWith(close) && link.split(close).length > link.split(open).length) {
+        link = link.slice(0, -1);
+      }
+    }
+    link = link.replace(/[.,;:!?]+$/, "");
+    try {
+      const url = new URL(link);
+      return <span key={index}><a href={url.href} target="_blank" rel="noreferrer noopener">{link}</a>{part.slice(link.length)}</span>;
+    } catch {
+      return part;
+    }
+  });
+}
+
+export function RoomMessage({ message, parent, completed, loadingHistory, onReply, onOutcome, onJump }: {
+  message: Message;
+  parent: Message | undefined;
+  completed: boolean;
+  loadingHistory: boolean;
+  onReply: () => void;
+  onOutcome: (opener: HTMLElement) => void;
+  onJump: (id: number) => void;
+}) {
+  const { id, briefChange, replyTo } = message;
+  const isOwner = message.role === "owner";
+  const author = isOwner ? "You" : message.author;
+  return <article className="message" id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
+    <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={17} />}</span>
+    <div>
+      <div className="metadata">
+        <strong>{author}</strong><small>{isOwner ? "Owner" : "Agent"}</small>
+        <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
+        <div className="message-actions">
+          <button className="quiet" onClick={(event) => onOutcome(event.currentTarget)}><FileCheck size={14} /> Use as outcome</button>
+          <button className="icon" disabled={completed} aria-label={`Reply to message ${id}`} onClick={onReply}><CornerUpLeft size={15} /></button>
+        </div>
+      </div>
+      {replyTo !== null && <button className="reference" disabled={loadingHistory} onClick={() => onJump(replyTo)}>
+        <CornerUpLeft size={14} />
+        <span><strong>{parent?.author ?? message.replyAuthor ?? "Original message"}</strong>
+          <span>{parent ? parent.body.slice(0, 100) : `Message #${replyTo}`}</span>
+        </span>
+      </button>}
+      {briefChange ? <details className="brief-change">
+        <summary>Brief updated</summary>
+        <h3>Previous brief</h3><p><LinkedText text={briefChange.before} /></p>
+        <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
+      </details> : <p><LinkedText text={message.body} /></p>}
+    </div>
+  </article>;
+}

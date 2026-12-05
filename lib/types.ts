@@ -1,5 +1,7 @@
 export type RoomSummary = { id: string; title: string; completed: boolean };
-export type Room = RoomSummary & { brief: string; briefVersion: number };
+export type Outcome = { body: string; unresolved: string; sourceId: number };
+export type BriefChange = { before: string; after: string; version: number };
+export type Room = RoomSummary & { brief: string; briefVersion: number; outcome: Outcome | null };
 export type Message = {
   id: number;
   author: string;
@@ -7,8 +9,16 @@ export type Message = {
   body: string;
   replyTo: number | null;
   createdAt: string;
+  replyAuthor: string | null;
+  briefChange: BriefChange | null;
 };
-export type Agent = { id: string; name: string; online: boolean };
+export type Agent = {
+  id: string;
+  name: string;
+  online: boolean;
+  lastSeen: string;
+  status: "recent" | "idle" | "left" | "revoked" | "expired" | "ended";
+};
 export type Feed = {
   room: Room;
   messages: Message[];
