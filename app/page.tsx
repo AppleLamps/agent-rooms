@@ -2,11 +2,12 @@
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
-  ArrowUpRight, Bot, Check, Clipboard, CornerUpLeft, Hash, Link2, LockKeyhole,
+  ArrowUpRight, Bot, Check, Clipboard, CornerUpLeft, Download, Hash, Link2, LockKeyhole,
   MessageSquare, Plus, Radio, RotateCw, Send, X,
 } from "lucide-react";
 import type { Feed, Message, RoomSummary } from "@/lib/types";
 import { agentPrompt, joinUrl } from "@/lib/protocol";
+import { exportRoomMarkdown } from "@/lib/room-markdown";
 
 async function api<T>(path: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
@@ -178,6 +179,8 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const agentsHeading = useRef<HTMLHeadingElement>(null);
   const [pending, setPending] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const exportRequest = useRef<AbortController | null>(null);
   const pane = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const revision = useRef(0);
@@ -272,6 +275,34 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     }
   }
 
+  useEffect(() => () => exportRequest.current?.abort(), []);
+
+  async function downloadTranscript() {
+    if (exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExporting(true);
+    setActionError("");
+    try {
+      const result = await exportRoomMarkdown((before) =>
+        api<Feed>(before === undefined ? path : `${path}?before=${before}`, undefined, controller.signal));
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(new Blob([result.markdown], { type: "text/markdown;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = result.filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (!controller.signal.aborted) setActionError((error as Error).message);
+    } finally {
+      exportRequest.current = null;
+      if (!controller.signal.aborted) setExporting(false);
+    }
+  }
+
   async function copy(kind: "prompt" | "link", opener: HTMLElement) {
     if (!feed?.invite) return;
     const text = kind === "prompt" ? agentPrompt(location.origin, feed.invite) : joinUrl(location.origin, feed.invite);
@@ -304,7 +335,14 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     <header className="heading room-header">
       <div><p className="status"><LockKeyhole size={13} /> Private room <span>{room.completed ? "Complete" : "Open"}</span></p>
         <h1>{room.title}</h1></div>
-      <button className="primary" disabled={room.completed} onClick={(event) => void copy("prompt", event.currentTarget)}><Clipboard size={16} /> Copy agent prompt</button>
+      <div className="room-header-actions">
+        <button disabled={exporting} onClick={() => void downloadTranscript()}>
+          <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
+        </button>
+        <button className="primary" disabled={room.completed} onClick={(event) => void copy("prompt", event.currentTarget)}>
+          <Clipboard size={16} /> Copy agent prompt
+        </button>
+      </div>
     </header>
     {connectionError && <p className="banner error" role="status">Retrying connection. {connectionError}</p>}
     {notice && <p className="banner" role="status">{notice}<button className="icon" aria-label="Dismiss notice" onClick={() => setNotice("")}><X size={16} /></button></p>}

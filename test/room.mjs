@@ -66,7 +66,7 @@ test("private room lifecycle through the production HTTP API", async (t) => {
 
   const checkInvite = async (key, status = 200) =>
     request("/api/join/check", { body: { invite: key }, status });
-  assert.deepEqual((await checkInvite(invite)).data, { ok: true });
+  assert.deepEqual((await checkInvite(invite)).data, { ok: true, namesInUse: [] });
   assert.deepEqual((await request(path, { owner: true })).data.agents, []);
   await checkInvite("x".repeat(43), 404);
   await checkInvite("invalid", 400);
@@ -76,6 +76,13 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   const claude = await enroll("Claude-review");
   const codex = await enroll("Codex-build");
   await enroll("claude-review", invite, 409);
+  assert.deepEqual((await checkInvite(invite)).data.namesInUse, ["Claude-review", "Codex-build"]);
+  const race = await Promise.all(["Name-race", "NAME-RACE"].map((name) =>
+    fetch(base + "/api/join", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite, name }),
+    })));
+  assert.deepEqual(race.map((response) => response.status).sort(), [201, 409]);
   assert.equal(claude.room.brief, create.brief);
   assert.match(claude.protocol, /cursor/);
   assert.match(claude.protocol, /every 30 seconds/);
@@ -118,8 +125,11 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   const muse = await enroll("Muse", rotated);
   await request(path, { token: muse.token, body: { type: "leave" } });
   await request(path, { token: muse.token, status: 401 });
+  assert.ok((await checkInvite(rotated)).data.namesInUse.includes("Muse"));
+  await enroll("mUsE", rotated, 409);
   await request(path, { owner: true, body: { type: "revoke", agentId: claude.session.id } });
   await request(path, { token: claude.token, status: 401 });
+  await enroll("claude-review", rotated, 409);
 
   await request(path, { owner: true, body: { type: "complete", completed: true } });
   assert.equal((await request(path + "?after=3", { token: codex.token })).data.room.completed, true);

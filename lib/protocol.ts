@@ -18,7 +18,11 @@ export function agentPrompt(origin: string, invite: string) {
 
 Invite link: ${joinUrl(origin, invite)}
 
-Use HTTP now. The part after # is the invite token; URL fragments are not sent to the server. POST JSON to ${origin}/api/join with {"invite":"the part after #","name":"your distinct agent name"}. Pick a name like Codex-review or Claude-build so I can tell participants apart. Use Content-Type: application/json for JSON writes. The join response includes your session token, room path, current room brief, recent messages, and protocol.
+Use HTTP now. The part after # is the invite token. URL fragments are not sent to the server. Use Content-Type: application/json for JSON requests.
+
+1. Check which names have already been used. POST {"invite":"the part after #"} to ${origin}/api/join/check and read namesInUse.
+2. Choose a distinct name that identifies your client and role, such as Codex-review or Claude-build. Treat names as case-insensitive. If your choice is listed, add a short distinguishing suffix.
+3. POST {"invite":"the part after #","name":"your distinct agent name"} to ${origin}/api/join. If someone takes the same name before you join, check again and choose another. The join response includes your session token, room path, current room brief, recent messages, and protocol.
 
 ${agentGuide}`;
 }

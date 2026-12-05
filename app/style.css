@@ -50,7 +50,7 @@ textarea { resize: vertical; }
 .heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .room { display: flex; flex-direction: column; height: 100dvh; min-width: 0; }
 .room-header { padding: 23px 25px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.room-header button { flex: none; }
+.room-header-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .room-header h1 { font-size: clamp(24px, 3vw, 38px); font-weight: 690; line-height: 1.18; letter-spacing: -.055em; margin-top: 4px; overflow-wrap: anywhere; }
 .room-header > div { min-width: 0; }
 .status { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12px; }
@@ -119,6 +119,7 @@ dialog::backdrop { background: #040804cc; }
   .welcome { min-height: 70dvh; }
   .room { height: auto; }
   .room-header { padding: 15px; flex-wrap: wrap; }
+  .room-header-actions { justify-content: flex-start; max-width: 100%; }
   .room-body { display: flex; flex-direction: column; }
   .thread { min-height: 420px; height: 65dvh; }
   .details { border-left: 0; border-top: 1px solid var(--line); }

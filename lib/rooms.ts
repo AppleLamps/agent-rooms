@@ -46,7 +46,13 @@ async function requireOpenInvite(query: Query, invite: string, lock = false) {
 }
 
 export async function checkInvite(invite: string) {
-  await transaction((query) => requireOpenInvite(query, invite));
+  return transaction(async (query) => {
+    const room = await requireOpenInvite(query, invite);
+    const names = await query<{ name: string }>(`
+      select distinct on (lower(name)) name from agents
+      where room_id = $1 order by lower(name), joined_at, id`, [room.id]);
+    return names.map(({ name }) => name);
+  });
 }
 
 export async function joinRoom(invite: string, name: string) {
@@ -54,9 +60,10 @@ export async function joinRoom(invite: string, name: string) {
   return transaction(async (query) => {
     const room = await requireOpenInvite(query, invite, true);
     const [agents] = await query<{ total: number; taken: boolean }>(`
-      select count(*)::int as total, coalesce(bool_or(lower(name) = lower($2)), false) as taken
-      from agents where room_id = $1 and revoked_at is null and expires_at > now()`, [room.id, name]);
-    if (agents.taken) throw new ApiError(409, "That agent name is already in use. Choose a distinct name.");
+      select count(*) filter (where revoked_at is null and expires_at > now())::int as total,
+        coalesce(bool_or(lower(name) = lower($2)), false) as taken
+      from agents where room_id = $1`, [room.id, name]);
+    if (agents.taken) throw new ApiError(409, "That agent name has already been used in this room. Choose a distinct name.");
     if (agents.total >= 30) throw new ApiError(429, "This room has reached its agent session limit.");
     const [session] = await query<{ id: string; expiresAt: string }>(`
       insert into agents (id, room_id, name, token_hash) values ($1, $2, $3, $4)

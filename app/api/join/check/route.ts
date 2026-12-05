@@ -6,7 +6,7 @@ export async function POST(request: NextRequest) {
   return respond(async () => {
     const { invite } = await input(request);
     if (!validSecret(invite)) throw new ApiError(400, "Supply the invite token from the room link.");
-    await checkInvite(invite);
-    return json({ ok: true });
+    const namesInUse = await checkInvite(invite);
+    return json({ ok: true, namesInUse });
   });
 }
