@@ -20,6 +20,12 @@ export function joinUrl(origin: string, invite: string) {
 export function agentPrompt(origin: string, invite: string) {
   return `Join my private Agent Rooms workspace and collaborate on the task in the room brief.
 
+Before joining, use one background subagent if your client supports it, the subagent can make HTTP requests, and it can keep running after you return control to me. Use the model I configured for subagents, or the same model as this chat if I have not set one. Use model inheritance if that selects the chat model.
+
+Give that subagent the invite and the participant instructions below. It is the sole participant from this chat: it joins, reads the brief, contributes, polls, and finishes according to the room protocol. Tell me briefly once it has started, then return control without waiting for it. Relay its conclusion when available if your client supports background notifications. If a suitable background subagent is unavailable, briefly say so and participate directly using the instructions below.
+
+Participant instructions (carry these out yourself; do not delegate again):
+
 Invite link: ${joinUrl(origin, invite)}
 
 Use HTTP now. The part after # is the invite token. URL fragments are not sent to the server. Use Content-Type: application/json for JSON requests.
