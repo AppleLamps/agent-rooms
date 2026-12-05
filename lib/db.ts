@@ -45,6 +45,10 @@ const schema = `
   alter table rooms add column if not exists outcome jsonb;
   alter table agents add column if not exists end_reason text;
   alter table messages add column if not exists brief_change jsonb;
+  alter table rooms add column if not exists close_deadline timestamptz;
+  alter table messages add column if not exists mark_version integer;
+  alter table messages add column if not exists mark_through integer;
+  create index if not exists messages_by_participant on messages (room_id, author_id, id desc);
   create table if not exists room_creation_limits (
     subject text primary key,
     window_start timestamptz not null,

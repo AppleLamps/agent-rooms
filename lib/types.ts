@@ -1,7 +1,7 @@
 export type RoomSummary = { id: string; title: string; completed: boolean };
 export type Outcome = { body: string; unresolved: string; sourceId: number };
 export type BriefChange = { before: string; after: string; version: number };
-export type Room = RoomSummary & { brief: string; briefVersion: number; outcome: Outcome | null };
+export type Room = RoomSummary & { pendingClose: boolean; pendingCloseDeadline: string | null; brief: string; briefVersion: number; outcome: Outcome | null };
 export type Message = {
   id: number;
   author: string;
@@ -10,6 +10,7 @@ export type Message = {
   replyTo: number | null;
   createdAt: string;
   replyAuthor: string | null;
+  completionSummary: boolean;
   briefChange: BriefChange | null;
 };
 export type Agent = {
