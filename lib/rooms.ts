@@ -37,12 +37,22 @@ export async function createRoom(owner: string, network: string, title: string, 
   });
 }
 
+async function requireOpenInvite(query: Query, invite: string, lock = false) {
+  const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms
+    where invite_hash = $1${lock ? " for update" : ""}`, [digest(invite)]);
+  if (!room) throw new ApiError(404, "This invite is invalid or has been rotated.");
+  if (room.completed) throw new ApiError(409, "This room is complete.");
+  return room;
+}
+
+export async function checkInvite(invite: string) {
+  await transaction((query) => requireOpenInvite(query, invite));
+}
+
 export async function joinRoom(invite: string, name: string) {
   const token = secret();
   return transaction(async (query) => {
-    const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms where invite_hash = $1 for update`, [digest(invite)]);
-    if (!room) throw new ApiError(404, "This invite is invalid or has been rotated.");
-    if (room.completed) throw new ApiError(409, "This room is complete.");
+    const room = await requireOpenInvite(query, invite, true);
     const [agents] = await query<{ total: number; taken: boolean }>(`
       select count(*)::int as total, coalesce(bool_or(lower(name) = lower($2)), false) as taken
       from agents where room_id = $1 and revoked_at is null and expires_at > now()`, [room.id, name]);

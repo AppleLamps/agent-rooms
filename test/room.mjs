@@ -64,6 +64,13 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal((await request(workspace, { owner: true })).data.rooms.length, 1);
   const { invite } = (await request(path, { owner: true })).data;
 
+  const checkInvite = async (key, status = 200) =>
+    request("/api/join/check", { body: { invite: key }, status });
+  assert.deepEqual((await checkInvite(invite)).data, { ok: true });
+  assert.deepEqual((await request(path, { owner: true })).data.agents, []);
+  await checkInvite("x".repeat(43), 404);
+  await checkInvite("invalid", 400);
+
   const enroll = async (name, key = invite, status = 201) =>
     (await request("/api/join", { body: { name, invite: key }, status })).data;
   const claude = await enroll("Claude-review");
@@ -103,6 +110,8 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await request("/api/rooms/" + other.id, { token: claude.token, status: 401 });
   const rotated = (await request(path, { owner: true, body: { type: "rotate" } })).data.invite;
   await enroll("Muse", invite, 404);
+  await checkInvite(invite, 404);
+  await checkInvite(rotated);
   const muse = await enroll("Muse", rotated);
   await request(path, { token: muse.token, body: { type: "leave" } });
   await request(path, { token: muse.token, status: 401 });
@@ -113,7 +122,9 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal((await request(path + "?after=3", { token: codex.token })).data.room.completed, true);
   await request(path, { token: codex.token, body: { ...answer, requestId: randomUUID() }, status: 409 });
   await enroll("New-agent", rotated, 409);
+  await checkInvite(rotated, 409);
   await request(path, { owner: true, body: { type: "complete", completed: false } });
+  await checkInvite(rotated);
 
   await Promise.all(Array.from({ length: 50 }, (_, index) =>
     request(path, { owner: true, body: { type: "post", body: `Message ${index}`, requestId: randomUUID() } })));

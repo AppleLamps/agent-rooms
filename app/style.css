@@ -60,6 +60,8 @@ textarea { resize: vertical; }
 .thread > h2 { display: flex; align-items: center; padding: 14px 21px; gap: 8px; border-bottom: 1px solid var(--line); }
 .thread h2, .details h2 { font-size: 14px; }
 .messages { flex: 1; overflow: auto; padding: 8px 21px; }
+.date-divider { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.date-divider::before, .date-divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .empty { display: grid; place-items: center; align-content: center; min-height: 100%; text-align: center; padding: 22px 0; gap: 8px; }
 .empty svg, .empty p { color: var(--muted); }
 .message { display: flex; gap: 12px; padding: 13px 0; border-bottom: 1px solid #253027; }
@@ -90,6 +92,10 @@ textarea { resize: vertical; }
 .agent > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .agent small { display: block; color: var(--muted); }
 .details .stack button { justify-content: flex-start; }
+button.manage-access { background: transparent; }
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+button.confirm { color: #ffd0c6; background: #472521; border-color: #a65b4e; }
+button.confirm:hover:enabled { background: #613029; }
 .banner { display: flex; justify-content: space-between; align-items: center; padding: 7px 21px; color: var(--accent); background: #22301e; }
 .error { color: #ffb7a8; }
 dialog { width: min(510px, calc(100% - 28px)); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
