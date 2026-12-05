@@ -13,6 +13,10 @@ function quote(text: string) {
   }).join("\n");
 }
 
+function changeReport(value: boolean | null | undefined) {
+  return value == null ? "change unreported" : value ? "changed" : "unchanged";
+}
+
 function formatMessage(message: Message) {
   const role = message.role === "owner" ? "Owner" : "Agent";
   const lines = [
@@ -20,6 +24,11 @@ function formatMessage(message: Message) {
     "",
     `${role} · ${new Date(message.createdAt).toISOString()}`,
   ];
+  if (message.completionSummary) {
+    lines.push("", "**Closing summary** · Position " + changeReport(message.positionChanged));
+  } else if (message.role === "agent") {
+    lines.push("", "Self-reported independence · " + (message.independent == null ? "Unreported" : message.independent ? "Yes" : "No"));
+  }
   if (message.replyTo !== null) lines.push("", `Reply to message #${message.replyTo}`);
   if (message.briefChange) {
     lines.push("", `**Brief updated · Version ${message.briefChange.version}**`,
@@ -33,7 +42,7 @@ function formatMessage(message: Message) {
 
 export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<Feed>) {
   let page = await loadPage();
-  const { room } = page;
+  const { room, agents = [] } = page;
   const sections = [page.messages.map(formatMessage).join("\n\n")];
   while (page.hasEarlier) {
     const oldest = page.messages[0]?.id;
@@ -45,6 +54,7 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
   const title = markdownText(room.title.replace(/\s+/g, " "));
   const outcome = room.outcome ? [
     "## Room outcome",
+    room.outcomeFromEarlierBrief ? `**From an earlier brief** · Version ${room.outcomeBriefVersion}` : `Brief version ${room.outcomeBriefVersion}`,
     quote(room.outcome.body),
     ...(room.outcome.unresolved ? ["**Unresolved disagreements**", quote(room.outcome.unresolved)] : []),
     `Source message #${room.outcome.sourceId}`,
@@ -54,6 +64,10 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
     markdown: [
       `# ${title}`,
       room.completed ? "Status · Complete" : "Status · Open",
+      `Room mode · ${room.independentFirst ? "Independent first" : "Open discussion"}`,
+      ...(agents.length ? ["## Agent closing positions", agents.map(agent =>
+        `- ${markdownText(agent.name)} · ${agent.latestMark ? "Position " + changeReport(agent.latestMark.positionChanged) +
+          (agent.latestMark.current ? " · Current mark" : " · Stale mark") : "No completion mark"}`).join("\n")] : []),
       "## Room brief",
       quote(room.brief),
       ...outcome,
