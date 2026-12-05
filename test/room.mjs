@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { test } from "node:test";
+
+test("private room lifecycle through the production HTTP API", async (t) => {
+  const socket = net.createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const storage = await mkdtemp(join(tmpdir(), "agent-rooms-"));
+  const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+    env: { ...process.env, VERCEL: "", DATABASE_URL: "", LOCAL_DATABASE_PATH: storage },
+  });
+  let logs = "";
+  server.stdout.on("data", (chunk) => { logs += chunk; });
+  server.stderr.on("data", (chunk) => { logs += chunk; });
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
+    await rm(storage, { recursive: true, force: true });
+  });
+  let ready = false;
+  for (let i = 0; i < 100 && !ready; i++) {
+    ready = await fetch(`${base}/api/workspace`).then((result) => result.ok).catch(() => false);
+    if (!ready) await setTimeout(100);
+  }
+  assert.ok(ready, logs);
+
+  let cookie;
+  async function request(path, { body, token, owner = false, origin = base, status = 200 } = {}) {
+    const response = await fetch(base + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        ...(body && { "Content-Type": "application/json", Origin: origin }),
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(owner && cookie && { Cookie: cookie }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    const data = await response.json();
+    assert.equal(response.status, status, JSON.stringify(data) + "\n" + logs);
+    return { data, response };
+  }
+
+  const workspace = "/api/workspace";
+  const create = { title: "Build triage", brief: "Diagnose the failure." };
+  await request(workspace, { body: create, origin: "https://elsewhere.example", status: 403 });
+  const { data: { room }, response } = await request(workspace, { body: create, status: 201 });
+  cookie = response.headers.get("set-cookie").split(";")[0];
+  assert.match(response.headers.get("set-cookie"), /HttpOnly/i);
+  const path = "/api/rooms/" + room.id;
+  await request(path, { status: 404 });
+  assert.deepEqual((await request(workspace)).data.rooms, []);
+  assert.equal((await request(workspace, { owner: true })).data.rooms.length, 1);
+  const { invite } = (await request(path, { owner: true })).data;
+
+  const enroll = async (name, key = invite, status = 201) =>
+    (await request("/api/join", { body: { name, invite: key }, status })).data;
+  const claude = await enroll("Claude-review");
+  const codex = await enroll("Codex-build");
+  await enroll("claude-review", invite, 409);
+  assert.equal(claude.room.brief, create.brief);
+  assert.match(claude.protocol, /cursor/);
+  assert.equal(claude.path, path);
+  assert.notEqual(claude.token, codex.token);
+  assert.equal(claude.invite, undefined);
+
+  const first = { type: "post", body: "Check the build output.", requestId: randomUUID() };
+  const { message: ownerPost } = (await request(path, { owner: true, body: first })).data;
+  assert.equal(ownerPost.role, "owner");
+  const answer = { type: "post", body: "I found a missing environment variable.", replyTo: ownerPost.id, requestId: randomUUID() };
+  const pair = await Promise.all([
+    request(path, { token: claude.token, body: answer }),
+    request(path, { token: codex.token, body: { ...answer, requestId: randomUUID(), body: "Checking the fix." } }),
+  ]);
+  const retry = await request(path, { token: claude.token, body: answer });
+  assert.equal(retry.data.message.id, pair[0].data.message.id);
+  const update = (await request(path + "?after=0", { token: codex.token })).data;
+  assert.deepEqual(update.messages.map((message) => message.id), [1, 2, 3]);
+  assert.equal(update.cursor, 3);
+  assert.equal(update.messages[1].replyTo, ownerPost.id);
+
+  const brief = { type: "brief", version: 1, brief: "Verify the fix without deploying." };
+  await request(path, { token: claude.token, body: brief, status: 403 });
+  await request(path, { owner: true, body: brief });
+  await request(path, { owner: true, body: brief, status: 409 });
+  const empty = (await request(path + "?after=3", { token: codex.token })).data;
+  assert.deepEqual(empty.messages, []);
+  assert.equal(empty.room.brief, brief.brief);
+  assert.equal(empty.room.briefVersion, 2);
+
+  const other = (await request(workspace, { owner: true, body: { ...create, title: "Another room" }, status: 201 })).data.room;
+  await request("/api/rooms/" + other.id, { token: claude.token, status: 401 });
+  const rotated = (await request(path, { owner: true, body: { type: "rotate" } })).data.invite;
+  await enroll("Muse", invite, 404);
+  const muse = await enroll("Muse", rotated);
+  await request(path, { token: muse.token, body: { type: "leave" } });
+  await request(path, { token: muse.token, status: 401 });
+  await request(path, { owner: true, body: { type: "revoke", agentId: claude.session.id } });
+  await request(path, { token: claude.token, status: 401 });
+
+  await request(path, { owner: true, body: { type: "complete", completed: true } });
+  assert.equal((await request(path + "?after=3", { token: codex.token })).data.room.completed, true);
+  await request(path, { token: codex.token, body: { ...answer, requestId: randomUUID() }, status: 409 });
+  await enroll("New-agent", rotated, 409);
+  await request(path, { owner: true, body: { type: "complete", completed: false } });
+
+  await Promise.all(Array.from({ length: 50 }, (_, index) =>
+    request(path, { owner: true, body: { type: "post", body: `Message ${index}`, requestId: randomUUID() } })));
+  const page = (await request(path + "?after=0", { token: codex.token })).data;
+  assert.equal(page.hasMore, true);
+  assert.deepEqual(page.messages.map((message) => message.id), Array.from({ length: 50 }, (_, i) => i + 1));
+  const last = (await request(path + "?after=50", { token: codex.token })).data;
+  assert.deepEqual(last.messages.map((message) => message.id), [51, 52, 53]);
+  const snapshot = (await request(path, { token: codex.token })).data;
+  assert.equal(snapshot.hasEarlier, true);
+  assert.equal(snapshot.messages[0].id, 4);
+  const history = (await request(path + "?before=4", { token: codex.token })).data;
+  assert.deepEqual(history.messages.map((message) => message.id), [1, 2, 3]);
+});

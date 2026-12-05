@@ -1,0 +1,87 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+
+export const cookieName = "agent_rooms_workspace";
+export const secret = () => randomBytes(32).toString("base64url");
+export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+export const inviteFor = (owner: string, nonce: string) => createHmac("sha256", owner).update(nonce).digest("base64url");
+export const validSecret = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+export const uuid = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export function ownerToken(request: NextRequest) {
+  const value = request.cookies.get(cookieName)?.value;
+  return validSecret(value) ? value : null;
+}
+
+export function json(value: unknown, status = 200) {
+  return NextResponse.json(value, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+export async function respond(action: () => Promise<NextResponse>) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof ApiError) return json({ error: error.message }, error.status);
+    console.error("Room API request failed", error instanceof Error ? error.name : "");
+    return json({ error: "The room service is temporarily unavailable." }, 503);
+  }
+}
+
+export function browserWrite(request: NextRequest) {
+  const host = request.headers.get("host") ?? request.nextUrl.host;
+  const protocol = process.env.VERCEL ? "https:" : request.nextUrl.protocol;
+  if (request.headers.get("origin") !== `${protocol}//${host}`) {
+    throw new ApiError(403, "This action requires a same-origin browser request.");
+  }
+}
+
+export async function input(request: NextRequest): Promise<Record<string, unknown>> {
+  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") {
+    throw new ApiError(415, "Send application/json.");
+  }
+  const reader = request.body?.getReader();
+  if (!reader) throw new ApiError(400, "Send a JSON object.");
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > 48_000) {
+      await reader.cancel();
+      throw new ApiError(413, "Request is too large.");
+    }
+    chunks.push(value);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new ApiError(400, "Send valid JSON.");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError(400, "Send a JSON object.");
+  return value as Record<string, unknown>;
+}
+
+export function field(value: unknown, label: string, max: number, min = 1) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text.length < min || text.length > max || text.includes("\0")) {
+    throw new ApiError(400, `${label} must be ${min}–${max} characters.`);
+  }
+  return text;
+}
+
+export function cursor(value: unknown) {
+  if ((typeof value !== "number" && typeof value !== "string") || !/^\d{1,10}$/.test(String(value))) {
+    throw new ApiError(400, "Invalid message cursor.");
+  }
+  const number = Number(value);
+  if (number > 2147483647) throw new ApiError(400, "Invalid message cursor.");
+  return number;
+}

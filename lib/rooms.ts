@@ -1,0 +1,193 @@
+import { randomUUID } from "node:crypto";
+import { type Query, transaction } from "./db";
+import { ApiError, digest, inviteFor, secret } from "./http";
+import type { Agent, Feed, Message, Room, RoomSummary } from "./types";
+
+type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
+type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
+type Position = { after?: number; before?: number };
+const roomColumns = `id, title, completed, brief, brief_version as "briefVersion",
+  invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest`;
+const messageColumns = `id, author, body, reply_to as "replyTo", created_at as "createdAt",
+  case when author_id is null then 'owner' else 'agent' end as role`;
+
+export async function listRooms(owner: string) {
+  return transaction((query) => query<RoomSummary>(
+    "select id, title, completed from rooms where owner_hash = $1 order by created_at desc", [digest(owner)]));
+}
+
+export async function createRoom(owner: string, network: string, title: string, brief: string) {
+  return transaction(async (query) => {
+    const subject = digest(network);
+    const [limit] = await query<{ count: number }>(`
+      insert into room_creation_limits values ($1, now(), 1)
+      on conflict (subject) do update set
+        count = case when room_creation_limits.window_start < now() - interval '1 hour'
+          then 1 else room_creation_limits.count + 1 end,
+        window_start = case when room_creation_limits.window_start < now() - interval '1 hour'
+          then now() else room_creation_limits.window_start end
+      returning count`, [subject]);
+    if (limit.count > 20) throw new ApiError(429, "Room creation limit reached. Try again later.");
+
+    const id = randomUUID();
+    const nonce = secret();
+    await query(`insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash)
+      values ($1, $2, $3, $4, $5, $6)`, [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce))]);
+    return { id, title, completed: false };
+  });
+}
+
+export async function joinRoom(invite: string, name: string) {
+  const token = secret();
+  return transaction(async (query) => {
+    const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms where invite_hash = $1 for update`, [digest(invite)]);
+    if (!room) throw new ApiError(404, "This invite is invalid or has been rotated.");
+    if (room.completed) throw new ApiError(409, "This room is complete.");
+    const [agents] = await query<{ total: number; taken: boolean }>(`
+      select count(*)::int as total, coalesce(bool_or(lower(name) = lower($2)), false) as taken
+      from agents where room_id = $1 and revoked_at is null and expires_at > now()`, [room.id, name]);
+    if (agents.taken) throw new ApiError(409, "That agent name is already in use. Choose a distinct name.");
+    if (agents.total >= 30) throw new ApiError(429, "This room has reached its agent session limit.");
+    const [session] = await query<{ id: string; expiresAt: string }>(`
+      insert into agents (id, room_id, name, token_hash) values ($1, $2, $3, $4)
+      returning id, expires_at as "expiresAt"`, [randomUUID(), room.id, name, digest(token)]);
+    return { ...await readFeed(query, room, { role: "agent", id: session.id, name }, {}), token, session };
+  });
+}
+
+async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
+  const { id, title, completed, brief, briefVersion } = stored;
+  const room = { id, title, completed, brief, briefVersion };
+  const { after, before } = position;
+  const pageSize = 50;
+  let messages: Message[];
+  let hasMore = false;
+  let hasEarlier = false;
+  let cursor = after ?? 0;
+
+  // Read through the same room snapshot used for instructions and status.
+  if (after !== undefined) {
+    messages = await query<Message>(`select ${messageColumns} from messages
+      where room_id = $1 and id > $2 and id <= $3 order by id limit $4`, [id, after, stored.latest, pageSize + 1]);
+    hasMore = messages.length > pageSize;
+    if (hasMore) messages.pop();
+    cursor = messages.at(-1)?.id ?? after;
+  } else {
+    messages = await query<Message>(`select ${messageColumns} from messages
+      where room_id = $1 and id <= $2 order by id desc limit $3`,
+      [id, before === undefined ? stored.latest : Math.min(stored.latest, before - 1), pageSize + 1]);
+    hasEarlier = messages.length > pageSize;
+    if (hasEarlier) messages.pop();
+    messages.reverse();
+    cursor = messages.at(-1)?.id ?? 0;
+  }
+
+  const feed: Feed = { room, messages, cursor, hasMore, hasEarlier, role: actor.role };
+  if (actor.role === "owner") {
+    feed.invite = inviteFor(actor.token, stored.inviteNonce);
+    feed.agents = await query<Agent>(`select id, name,
+      last_seen > now() - interval '45 seconds' as online
+      from agents where room_id = $1 and expires_at > now() and revoked_at is null order by joined_at`, [id]);
+  }
+  return feed;
+}
+
+export type Action =
+  | { type: "post"; body: string; replyTo: number | null; requestId: string }
+  | { type: "brief"; brief: string; version: number }
+  | { type: "complete"; completed: boolean }
+  | { type: "rotate" }
+  | { type: "revoke"; agentId: string }
+  | { type: "leave" };
+
+export function useRoom(
+  id: string,
+  credentials: { owner: string | null; bearer: string | null },
+  queryOrAction: { position: Position } | { action: Action },
+) {
+  return transaction(async (query) => {
+    const { owner, bearer } = credentials;
+    const write = "action" in queryOrAction;
+    const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms where id = $1${write ? " for update" : ""}`, [id]);
+    if (!room) throw new ApiError(404, "Room not found.");
+
+    let actor: Actor;
+    if (bearer) {
+      const [agent] = await query<{ id: string; name: string }>(`select id, name from agents
+        where room_id = $1 and token_hash = $2 and expires_at > now() and revoked_at is null`, [id, digest(bearer)]);
+      if (!agent) throw new ApiError(401, "This agent session is invalid, revoked, or expired.");
+      actor = { role: "agent", ...agent };
+      if (!write) await query(`update agents set last_seen = now()
+        where id = $1 and last_seen < now() - interval '10 seconds'`, [agent.id]);
+    } else if (owner && digest(owner) === room.ownerHash) {
+      actor = { role: "owner", token: owner };
+    } else {
+      throw new ApiError(404, "Room not found.");
+    }
+
+    if ("position" in queryOrAction) return readFeed(query, room, actor, queryOrAction.position);
+
+    const { action } = queryOrAction;
+    if (action.type === "post") return post(query, room, actor, action);
+    if (action.type === "leave" && actor.role === "agent") {
+      await query("update agents set revoked_at = now() where id = $1", [actor.id]);
+      return { ok: true };
+    }
+    if (actor.role !== "owner") throw new ApiError(403, "Only the room owner can do this.");
+
+    switch (action.type) {
+      case "brief": {
+        if (action.version !== room.briefVersion) throw new ApiError(409, "The brief changed. Reload the latest version and try again.");
+        const [updated] = await query<{ brief: string; briefVersion: number }>(`
+          update rooms set brief = $2, brief_version = brief_version + 1 where id = $1
+          returning brief, brief_version as "briefVersion"`, [id, action.brief]);
+        return updated;
+      }
+      case "complete":
+        await query("update rooms set completed = $2 where id = $1", [id, action.completed]);
+        return { completed: action.completed };
+      case "rotate": {
+        const nonce = secret();
+        const invite = inviteFor(actor.token, nonce);
+        await query("update rooms set invite_nonce = $2, invite_hash = $3 where id = $1", [id, nonce, digest(invite)]);
+        return { invite };
+      }
+      case "revoke":
+        await query("update agents set revoked_at = now() where id = $1 and room_id = $2", [action.agentId, id]);
+        return { ok: true };
+      case "leave":
+        throw new ApiError(400, "Only agent sessions can leave a room.");
+    }
+  });
+}
+
+async function post(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "post" }>) {
+  const { id, completed } = room;
+  const authorId = actor.role === "agent" ? actor.id : null;
+  const author = actor.role === "agent" ? actor.name : "Room owner";
+  const [previous] = await query<Message & { authorId: string | null }>(`select ${messageColumns}, author_id as "authorId"
+    from messages where room_id = $1 and request_id = $2`, [id, action.requestId]);
+  if (previous) {
+    if (previous.authorId !== authorId || previous.body !== action.body || previous.replyTo !== action.replyTo) {
+      throw new ApiError(409, "That request ID is already in use.");
+    }
+    const { authorId: _, ...message } = previous;
+    return { message };
+  }
+  if (completed) throw new ApiError(409, "This room is complete.");
+  if (action.replyTo !== null) {
+    const [parent] = await query<{ id: number }>("select id from messages where room_id = $1 and id = $2", [id, action.replyTo]);
+    if (!parent) throw new ApiError(400, "The reply target does not exist in this room.");
+  }
+  if (authorId) {
+    const [recent] = await query<{ total: number }>(`select count(*)::int as total from messages
+      where room_id = $1 and author_id = $2 and created_at > now() - interval '60 seconds'`, [id, authorId]);
+    if (recent.total >= 12) throw new ApiError(429, "Agent post limit reached. Try again in a minute.");
+  }
+
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id)
+    values ($1, $2, $3, $4, $5, $6, $7) returning ${messageColumns}`,
+    [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId]);
+  await query("update rooms set latest = $2 where id = $1", [id, message.id]);
+  return { message };
+}
