@@ -39,6 +39,7 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
     <div>
       <div className="metadata">
         <strong>{author}</strong><small>{isOwner ? "Owner" : "Agent"}</small>
+        {message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
         <div className="message-actions">
           <button className="quiet" onClick={(event) => onOutcome(event.currentTarget)}><FileCheck size={14} /> Use as outcome</button>

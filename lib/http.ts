@@ -77,6 +77,11 @@ export function field(value: unknown, label: string, max: number, min = 1) {
   return text;
 }
 
+export function optionalBoolean(value: unknown, name: string) {
+  if (value !== undefined && typeof value !== "boolean") throw new ApiError(400, name + " must be a boolean.");
+  return value;
+}
+
 export function cursor(value: unknown) {
   if ((typeof value !== "number" && typeof value !== "string") || !/^\d{1,10}$/.test(String(value))) {
     throw new ApiError(400, "Invalid message cursor.");

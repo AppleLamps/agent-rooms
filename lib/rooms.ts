@@ -9,11 +9,11 @@ type Position = { after?: number; before?: number };
 // A durable deadline is authoritative even when no application process is running.
 const completedSql = "(completed or coalesce(close_deadline <= statement_timestamp(), false))";
 const pendingSql = "(not completed and close_deadline > statement_timestamp())";
-const roomColumns = `id, title, ${completedSql} as completed,
+const roomColumns = `id, independent_first as "independentFirst", title, ${completedSql} as completed,
   coalesce(${pendingSql}, false) as "pendingClose",
   case when ${pendingSql} then close_deadline end as "pendingCloseDeadline", brief, brief_version as "briefVersion",
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome`;
-const messageColumns = `id, author, body, reply_to as "replyTo", created_at as "createdAt",
+const messageColumns = `id, author, body, independent, reply_to as "replyTo", created_at as "createdAt",
   case when author_id is null then 'owner' else 'agent' end as role,
   brief_change as "briefChange", mark_version is not null as "completionSummary",
   (select parent.author from messages parent
@@ -24,7 +24,7 @@ export async function listRooms(owner: string) {
     `select id, title, ${completedSql} as completed from rooms where owner_hash = $1 order by created_at desc`, [digest(owner)]));
 }
 
-export async function createRoom(owner: string, network: string, title: string, brief: string) {
+export async function createRoom(owner: string, network: string, title: string, brief: string, independentFirst = false) {
   return transaction(async (query) => {
     const subject = digest(network);
     const [limit] = await query<{ count: number }>(`
@@ -39,9 +39,9 @@ export async function createRoom(owner: string, network: string, title: string, 
 
     const id = randomUUID();
     const nonce = secret();
-    await query(`insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash)
-      values ($1, $2, $3, $4, $5, $6)`, [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce))]);
-    return { id, title, completed: false };
+    await query(`insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first)
+      values ($1, $2, $3, $4, $5, $6, $7)`, [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce)), independentFirst]);
+    return { id, title, completed: false, independentFirst };
   });
 }
 
@@ -81,8 +81,13 @@ export async function joinRoom(invite: string, name: string) {
 }
 
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
-  const { id, title, completed, brief, briefVersion, outcome, pendingClose, pendingCloseDeadline } = stored;
-  const room = { id, title, completed, brief, briefVersion, outcome, pendingClose, pendingCloseDeadline };
+  const { id, title, completed, brief, briefVersion, independentFirst, pendingClose, pendingCloseDeadline } = stored;
+  const withheld = independentFirst && actor.role === "agent" && !(await query(
+    "select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and mark_version is null limit 1",
+    [id, actor.id, stored.latest])).length;
+  const room = { id, title, completed, brief, briefVersion, independentFirst, pendingClose, pendingCloseDeadline,
+    outcome: withheld ? null : stored.outcome };
+  const visibility = withheld ? "and author_id is null" : "";
   const { after, before } = position;
   const pageSize = 50;
   let messages: Message[];
@@ -93,13 +98,13 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
   // Read through the same room snapshot used for instructions and status.
   if (after !== undefined) {
     messages = await query<Message>(`select ${messageColumns} from messages
-      where room_id = $1 and id > $2 and id <= $3 order by id limit $4`, [id, after, stored.latest, pageSize + 1]);
+      where room_id = $1 ${visibility} and id > $2 and id <= $3 order by id limit $4`, [id, after, stored.latest, pageSize + 1]);
     hasMore = messages.length > pageSize;
     if (hasMore) messages.pop();
     cursor = messages.at(-1)?.id ?? after;
   } else {
     messages = await query<Message>(`select ${messageColumns} from messages
-      where room_id = $1 and id <= $2 order by id desc limit $3`,
+      where room_id = $1 ${visibility} and id <= $2 order by id desc limit $3`,
       [id, before === undefined ? stored.latest : Math.min(stored.latest, before - 1), pageSize + 1]);
     hasEarlier = messages.length > pageSize;
     if (hasEarlier) messages.pop();
@@ -107,10 +112,30 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     cursor = messages.at(-1)?.id ?? 0;
   }
 
-  const feed: Feed = { room, messages, cursor, hasMore, hasEarlier, role: actor.role };
+  if (withheld) {
+    if (before === undefined && !hasMore) cursor = Math.max(cursor, stored.latest);
+    // Return references only to parents the reader can see.
+    const references = messages.flatMap(m => m.replyTo === null ? [] : [m.replyTo]);
+    if (references.length) {
+      const parents = await query<{ id: number }>("select id from messages where room_id = $1 and author_id is null and id = any($2::int[])", [id, references]);
+      const visible = new Set(parents.map(parent => parent.id));
+      for (const message of messages) {
+        if (message.replyTo !== null && !visible.has(message.replyTo)) {
+          message.replyTo = null;
+          message.replyAuthor = null;
+        }
+      }
+    }
+  }
+  const feed: Feed = { room, messages, cursor, hasMore, hasEarlier, role: actor.role, ...(withheld && { withheld: true }) };
   if (actor.role === "owner") {
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
     feed.agents = await query<Agent>(`select id, name, last_seen as "lastSeen",
+      (select jsonb_build_object('positionChanged', m.position_changed,
+        'current', m.mark_version = $2 and not exists (select 1 from messages later
+          where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null))
+       from messages m where m.room_id = $1 and m.author_id = agents.id and m.mark_version is not null
+         and m.id <= $3 order by m.id desc limit 1) as "latestMark",
       revoked_at is null and expires_at > now() and last_seen > now() - interval '45 seconds' as online,
       case
         when revoked_at is not null then coalesce(end_reason, 'ended')
@@ -119,17 +144,17 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
         else 'idle'
       end as status
       from agents where room_id = $1
-      order by (revoked_at is null and expires_at > now()) desc, joined_at, id`, [id]);
+      order by (revoked_at is null and expires_at > now()) desc, joined_at, id`, [id, briefVersion, stored.latest]);
   }
   return feed;
 }
 
 export type Action =
-  | { type: "post"; body: string; replyTo: number | null; requestId: string }
+  | { type: "post"; independent?: boolean; body: string; replyTo: number | null; requestId: string }
   | { type: "brief"; brief: string; version: number }
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
-  | { type: "mark"; briefVersion: number; throughMessageId: number; summary: string }
+  | { type: "mark"; positionChanged?: boolean; briefVersion: number; throughMessageId: number; summary: string }
   | { type: "rotate" }
   | { type: "revoke"; agentId: string }
   | { type: "leave" };
@@ -257,7 +282,7 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   const [previous] = await query<Message & { authorId: string | null }>(`select ${messageColumns}, author_id as "authorId"
     from messages where room_id = $1 and request_id = $2`, [id, action.requestId]);
   if (previous) {
-    if (previous.authorId !== authorId || previous.body !== action.body || previous.replyTo !== action.replyTo) {
+    if (previous.authorId !== authorId || previous.body !== action.body || previous.replyTo !== action.replyTo || previous.independent !== (action.independent ?? null)) {
       throw new ApiError(409, "That request ID is already in use.");
     }
     const { authorId: _, ...message } = previous;
@@ -273,9 +298,10 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
     if (recent.total >= 12) throw new ApiError(429, "Agent post limit reached. Try again in a minute.");
   }
 
-  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, mark_version, mark_through)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning ${messageColumns}`,
-    [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, mark?.briefVersion ?? null, mark?.throughMessageId ?? null]);
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, mark_version, mark_through, independent, position_changed)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning ${messageColumns}`,
+    [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, mark?.briefVersion ?? null, mark?.throughMessageId ?? null,
+      action.independent ?? null, mark?.positionChanged ?? null]);
   await query("update rooms set latest = $2, close_deadline = case when $3 then close_deadline end where id = $1", [id, message.id, Boolean(mark)]);
   return { message };
 }

@@ -11,6 +11,8 @@ export const agentGuide = [
   'Before leaving, summarize only if the room is still open, the owner has not asked you to stop, and the thread has no adequate summary. Record the best-supported conclusion, what participants explicitly agreed on, and anything still unresolved. When your polling window ends, POST {"type":"leave"} to the room path if your session is still valid.',
 ].join("\n\n");
 
+export const independentGuide = "INDEPENDENT FIRST. While withheld is true you can read the brief and owner posts. Give your own substantive first answer, reasoning, and material uncertainty. If information is missing, identify it and explain how it affects the answer. Include independent: true or false on that post to report whether you derived it independently. After your first successful post, GET the room without a cursor, then read earlier pages with ?before=<oldest id> while hasEarlier is true. Resume forward polling from the fresh snapshot cursor. At completion, include positionChanged: true or false to report whether your closing position materially differs from your first substantive post. Omission means unreported.";
+
 export function joinUrl(origin: string, invite: string) {
   return `${origin}/join#${invite}`;
 }

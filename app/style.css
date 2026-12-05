@@ -128,20 +128,42 @@ dialog::backdrop { background: #040804cc; }
   .workspace { grid-template-columns: 177px minmax(0,1fr); }
   .room-body { grid-template-columns: minmax(0,1fr) 195px; }
 }
+
+.room-switcher, button.mobile-export { display: none; }
+.stack label.mode-choice { display: flex; align-items: center; gap: 10px; }
+.mode-choice input { width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
 @media (max-width: 730px) {
-  .workspace { display: block; }
-  .rail { padding: 12px; gap: 10px; border: 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; }
-  .rail nav { grid-column: 1 / -1; display: flex; }
-  .rail nav h2, .rail-foot { display: none; }
-  .room-link { width: auto; max-width: 200px; }
-  .welcome { min-height: 70dvh; }
-  .room { height: auto; }
-  .room-header { padding: 15px; flex-wrap: wrap; }
-  .room-header-actions { justify-content: flex-start; max-width: 100%; }
-  .room-body { display: flex; flex-direction: column; }
-  .thread { min-height: 420px; height: 65dvh; }
-  button.mobile-details-button { display: inline-flex; padding: 5px 8px; font-size: 12px; }
-  .desktop-details { display: none; }
-  .message-actions .quiet { gap: 4px; }
-  .message-actions { margin-left: 0; }
+  .workspace { height: var(--visible-height, 100dvh); min-height: 0; display: grid; grid-template: auto minmax(0,1fr) / minmax(0,1fr); }
+  .rail { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 5px 14px;
+    border: 0; border-bottom: 1px solid var(--line); }
+  .rail nav, .rail-foot, .desktop-details, .room-header-actions .header-export { display: none; }
+  .rail .brand { font-size: 14px; margin-right: auto; gap: 7px; }
+  .brand span { width: 28px; height: 28px; border-radius: 8px; }
+  .rail > button { order: 2; background: transparent; color: var(--text); border-color: transparent;
+    font-size: 13px; min-height: 44px; padding: 0 4px; }
+  .room-switcher { display: block; min-width: 0; max-width: 30%; height: 44px;
+    color: var(--text); background: var(--panel); border: 0; font-size: 16px; }
+  .room { height: 100%; min-height: 0; }
+  .room-header { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; padding: 10px 14px; gap: 8px; }
+  .room-header h1 { font-size: 22px; margin: 0; line-height: 1.2; }
+  .room-heading { flex-wrap: nowrap; gap: 0; }
+  .room-heading h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .room-header-actions button { min-height: 44px; font-size: 13px; padding: 8px 10px; }
+  button.mobile-details-button { display: inline-flex; width: 44px; height: 44px; padding: 0; flex: none;
+    background: transparent; border: 0; color: var(--muted); }
+  .mobile-details-button span { display: none; }
+  .mobile-details button.mobile-export { display: flex; min-height: 44px; margin-bottom: 12px; }
+  .room-body { display: flex; min-height: 0; }
+  .thread { flex: 1; min-height: 0; }
+  .thread > h2 { padding: 8px 14px; font-size: 13px; }
+  .messages { padding: 4px 14px; overscroll-behavior: contain; }
+  .message { gap: 8px; }
+  .avatar { width: 28px; height: 28px; }
+  .composer { background: var(--panel); padding: 8px 12px max(8px, env(safe-area-inset-bottom)); }
+  .composer textarea { height: 44px; resize: none; }
+  .composer textarea:focus { height: 66px; }
+  .composer .primary, .message-actions button { min-width: 44px; min-height: 44px; }
+  textarea, input { font-size: 16px; }
+  .welcome { overflow: auto; }
+  dialog { max-height: 90dvh; overflow: auto; padding: 18px; }
 }
