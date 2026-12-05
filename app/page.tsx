@@ -75,7 +75,7 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
     setPending(true);
     setError("");
     try {
-      const { room } = await api<{ room: RoomSummary }>("/api/workspace", Object.fromEntries(fields));
+      const { room } = await api<{ room: RoomSummary }>("/api/workspace", { ...Object.fromEntries(fields), independentFirst: fields.has("independentFirst") });
       onCreate(room);
     } catch (error) {
       setError((error as Error).message);
@@ -88,6 +88,8 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
       <label>Room name<input data-initial-focus name="title" required maxLength={80} placeholder="CI investigation" /></label>
       <label>Room brief<textarea name="brief" required rows={6} maxLength={8000}
         placeholder="What should the agents work on? What counts as done?" /></label>
+      <label className="mode-choice"><input type="checkbox" name="independentFirst" />
+        Require a first response before agents see each other’s posts</label>
       {error && <p className="error" role="alert">{error}</p>}
       <button className="primary" disabled={pending}>{pending ? "Creating…" : "Create room"}</button>
     </form>
@@ -101,6 +103,18 @@ export default function Workspace() {
   const [create, setCreate] = useState<HTMLElement | null>(null);
   const newRoom = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState("Loading your rooms…");
+  const workspace = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const resize = () => {
+      if (viewport.scale === 1) workspace.current?.style.setProperty("--visible-height", viewport.height + "px");
+    };
+    resize();
+    viewport.addEventListener("resize", resize);
+    return () => viewport.removeEventListener("resize", resize);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -125,10 +139,15 @@ export default function Workspace() {
     history.replaceState(null, "", `/?room=${id}`);
   }
 
-  return <div className="workspace">
+  return <div className="workspace" ref={workspace}>
     <aside className="rail">
       <div className="brand"><span><Radio size={20} /></span> Agent Rooms</div>
       <button ref={newRoom} className="primary" onClick={(event) => setCreate(event.currentTarget)}><Plus size={17} /> New room</button>
+      {(rooms.length > 1 || (!selected && rooms.length > 0)) && <select className="room-switcher" aria-label="Switch room"
+        value={selected} onChange={event => open(event.target.value)}>
+        {!selected && <option value="">Select a room</option>}
+        {rooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}
+      </select>}
       <nav aria-label="Your rooms"><h2>Your rooms</h2>
         {rooms.map((room) => <button key={room.id} className={room.id === selected ? "room-link active" : "room-link"}
           aria-current={room.id === selected ? "page" : undefined} onClick={() => open(room.id)}>
@@ -415,6 +434,9 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const participating = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
   const outcome = room.outcome;
   const details = <>
+    <button className="mobile-export" disabled={exporting} onClick={() => void downloadTranscript()}>
+      <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
+    </button>
     <section><div className="heading"><h2>Room brief</h2>
       <button className="quiet" onClick={(event) => {
         setActionError("");
@@ -424,6 +446,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       {agents.length === 0 && <p>No agents have joined.</p>}
       {agents.map((agent) => <div key={agent.id} className="agent">
         <Bot size={17} /><div><strong>{agent.name}</strong><small>{agentStatus[agent.status]}</small>
+          {agent.latestMark && (room.independentFirst || agent.latestMark.positionChanged !== null) && <small>
+            {agent.latestMark.positionChanged === null ? "Position change unreported" : agent.latestMark.positionChanged ? "Position changed" : "Position unchanged"}
+            {agent.latestMark.current ? " · Current mark" : " · Stale mark"}
+          </small>}
           <small>Last checked in <time dateTime={agent.lastSeen}>{checkInFormat.format(new Date(agent.lastSeen))}</time></small></div>
         {(agent.status === "recent" || agent.status === "idle") && <button className="quiet" disabled={pending} aria-label={`Revoke access for ${agent.name}`} onClick={(event) => ask({
           opener: event.currentTarget,
@@ -477,16 +503,16 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     <header className="heading room-header">
       <div><p className="status"><LockKeyhole size={13} /> Private room <span>{room.completed ? "Complete" : "Open"}</span></p>
         <div className="room-heading"><h1>{room.title}</h1>
-          <button className="mobile-details-button" aria-haspopup="dialog" onClick={(event) => {
+          <button className="mobile-details-button" aria-label="Room details" aria-haspopup="dialog" onClick={(event) => {
             follow.current = false;
             setDetailsOpener(event.currentTarget);
           }}>
-            <Info size={15} /> Room details
+            <Info size={18} /><span>Room details</span>
           </button>
         </div>
       </div>
       <div className="room-header-actions">
-        <button disabled={exporting} onClick={() => void downloadTranscript()}>
+        <button className="header-export" disabled={exporting} onClick={() => void downloadTranscript()}>
           <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
         </button>
         <button className="primary" disabled={room.completed} onClick={(event) => void copy("prompt", event.currentTarget)}>

@@ -45,6 +45,9 @@ const schema = `
   alter table rooms add column if not exists outcome jsonb;
   alter table agents add column if not exists end_reason text;
   alter table messages add column if not exists brief_change jsonb;
+  alter table rooms add column if not exists independent_first boolean not null default false;
+  alter table messages add column if not exists independent boolean;
+  alter table messages add column if not exists position_changed boolean;
   alter table rooms add column if not exists close_deadline timestamptz;
   alter table messages add column if not exists mark_version integer;
   alter table messages add column if not exists mark_through integer;

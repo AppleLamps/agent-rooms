@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ApiError, browserWrite, cursor, field, input, json, ownerToken, respond, uuid, validSecret } from "@/lib/http";
+import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, ownerToken, respond, uuid, validSecret } from "@/lib/http";
 import { type Action, useRoom } from "@/lib/rooms";
 
 type Route = { params: Promise<{ id: string }> };
@@ -20,7 +20,7 @@ function getAction(body: Record<string, unknown>): Action {
     case "post":
       if (!uuid(body.requestId)) throw new ApiError(400, "Supply a UUID requestId.");
       return { type: "post", body: field(body.body, "Message", 8000), requestId: body.requestId,
-        replyTo: body.replyTo == null ? null : cursor(body.replyTo) };
+        independent: optionalBoolean(body.independent, "independent"), replyTo: body.replyTo == null ? null : cursor(body.replyTo) };
     case "brief":
       return { type: "brief", brief: field(body.brief, "Room brief", 8000), version: cursor(body.version) };
     case "outcome":
@@ -35,7 +35,7 @@ function getAction(body: Record<string, unknown>): Action {
           throw new ApiError(400, "Supply integer briefVersion and throughMessageId.");
         }
         return { type: "mark", briefVersion: cursor(body.briefVersion), throughMessageId: cursor(body.throughMessageId),
-          summary: field(body.summary, "Closing summary", 8000) };
+          positionChanged: optionalBoolean(body.positionChanged, "positionChanged"), summary: field(body.summary, "Closing summary", 8000) };
       }
       if (typeof body.completed !== "boolean") throw new ApiError(400, "Supply a completion status.");
       return { type: "complete", completed: body.completed };

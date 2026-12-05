@@ -234,4 +234,63 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await request(completionPath, { token: c, body: { type: "leave" } });
   assert.equal((await state()).room.completed, false);
   assert.equal((await state()).room.pendingClose, false);
+
+  const hiddenRoom = (await request(workspace, { owner: true, status: 201,
+    body: { ...create, independentFirst: true } })).data.room;
+  const hiddenPath = "/api/rooms/" + hiddenRoom.id;
+  const snapshotFor = async (token, suffix = "") => (await request(hiddenPath + suffix, { token, owner: !token })).data;
+  const hiddenInvite = (await snapshotFor()).invite;
+  const postAt = async (token, body, options = {}) => (await request(hiddenPath, {
+    token, owner: !token, body: { type: "post", requestId: randomUUID(), body, ...options },
+  })).data.message;
+  const firstAgent = await enroll("First", hiddenInvite);
+  assert.equal(firstAgent.withheld, true);
+  assert.equal(firstAgent.protocol.startsWith(claude.protocol), true);
+  assert.equal(claude.room.independentFirst, false);
+  assert.equal(claude.withheld, undefined);
+  const firstPosition = await postAt(firstAgent.token, "Use route A", { independent: true });
+  assert.equal(firstPosition.independent, true);
+  const instruction = await postAt(null, "Consider both routes", { replyTo: firstPosition.id });
+  await request(hiddenPath, { owner: true, body: { type: "outcome", sourceId: firstPosition.id, body: "Use route A" } });
+  // Fill an entire page with hidden answers. The older owner instruction must still be visible.
+  for (let group = 0; group < 5; group++) {
+    const participant = await enroll("Reviewer-" + group, hiddenInvite);
+    for (let i = 0; i < 10; i++) await postAt(participant.token, "Review " + i);
+  }
+  const late = await enroll("Late", hiddenInvite);
+  assert.equal(late.room.outcome, null);
+  assert.deepEqual(late.messages.map(m => m.id), [instruction.id]);
+  assert.equal(late.messages[0].replyTo, null);
+  assert.equal(late.messages[0].replyAuthor, null);
+  assert.equal(late.cursor, instruction.id + 50);
+  assert.deepEqual((await snapshotFor(late.token, "?before=" + late.cursor)).messages, late.messages);
+  await request(hiddenPath, { owner: true, body: { type: "brief", version: 1, brief: "Compare both routes" } });
+  const edit = await snapshotFor(late.token, "?after=" + late.cursor);
+  assert.equal(edit.room.briefVersion, 2);
+  assert.equal(edit.messages[0].briefChange.version, 2);
+  assert.equal(edit.withheld, true);
+  const answerB = await postAt(late.token, "Use route B", { independent: false });
+  assert.equal(answerB.independent, false);
+  const unlocked = await snapshotFor(late.token);
+  assert.equal(unlocked.withheld, undefined);
+  assert.equal(unlocked.room.outcome.body, "Use route A");
+  assert.equal(unlocked.hasEarlier, true);
+  const older = await snapshotFor(late.token, "?before=" + unlocked.messages[0].id);
+  assert.ok(older.messages.some(m => m.id === firstPosition.id && m.independent === true));
+  const report = async (positionChanged, summary) => {
+    const current = await snapshotFor(late.token);
+    await request(hiddenPath, { token: late.token, body: { type: "complete", summary,
+      briefVersion: current.room.briefVersion, throughMessageId: current.cursor, positionChanged } });
+    return (await snapshotFor()).agents.find(agent => agent.id === late.session.id).latestMark;
+  };
+  assert.deepEqual(await report(true, "Route A avoids the closure"), { current: true, positionChanged: true });
+  await postAt(null, "Reconsider travel time");
+  assert.deepEqual((await snapshotFor()).agents.find(a => a.id === late.session.id).latestMark,
+    { current: false, positionChanged: true });
+  assert.deepEqual(await report(false, "Returning to my first position"), { current: true, positionChanged: false });
+  assert.deepEqual(await report(undefined, "No change report supplied"), { current: true, positionChanged: null });
+  const observer = await enroll("Observer", hiddenInvite);
+  await request(hiddenPath, { owner: true, body: { type: "complete", completed: true } });
+  assert.equal((await snapshotFor(observer.token)).room.completed, true);
+  await request(hiddenPath, { token: observer.token, body: { type: "post", requestId: randomUUID(), body: "Late" }, status: 409 });
 });
