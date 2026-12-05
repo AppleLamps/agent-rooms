@@ -52,6 +52,42 @@ const schema = `
   alter table messages add column if not exists mark_version integer;
   alter table messages add column if not exists mark_through integer;
   create index if not exists messages_by_participant on messages (room_id, author_id, id desc);
+  alter table rooms add column if not exists outcome_version integer;
+  update rooms r set outcome_version = coalesce((
+    select max((m.brief_change->>'version')::int) from messages m
+    where m.room_id = r.id and m.id <= (r.outcome->>'sourceId')::int
+  ), 1) where outcome is not null and outcome_version is null;
+
+  -- Schedule the earliest quiet window even when its only future trigger is session expiry.
+  create or replace function room_close_time(r rooms, previous timestamptz)
+  returns timestamptz language sql stable as $$
+    with discussion as (
+      select max(id) as latest from messages where room_id = r.id and mark_version is null
+    ), roster as (
+      select a.joined_at, a.expires_at,
+        bool_or(m.id is not null and m.mark_version is null) as answered,
+        coalesce(max(m.mark_through) filter (where m.mark_version = r.brief_version)
+          >= (select latest from discussion), false) as ready
+      from agents a left join messages m on m.room_id = r.id and m.author_id = a.id
+      where a.room_id = r.id and a.revoked_at is null and a.expires_at > statement_timestamp()
+      group by a.id, a.joined_at, a.expires_at
+    ), timing as (
+      select max(expires_at) filter (where ready) as last_ready_expiry,
+        greatest(
+          least(previous, statement_timestamp() + interval '60 seconds'),
+          max(expires_at) filter (where answered and not ready) + interval '60 seconds',
+          max(least(expires_at, joined_at + interval '2 minutes'))
+            filter (where r.independent_first and not answered) + interval '60 seconds'
+        ) as deadline
+      from roster
+    )
+    select case when last_ready_expiry > deadline then deadline end from timing
+  $$;
+  alter table rooms add column if not exists readiness_migrated boolean not null default false;
+  update rooms r set readiness_migrated = true, close_deadline =
+    case when completed or close_deadline <= statement_timestamp() then close_deadline
+      else room_close_time(r, close_deadline) end where not readiness_migrated;
+  alter table rooms alter column readiness_migrated set default true;
   create table if not exists room_creation_limits (
     subject text primary key,
     window_start timestamptz not null,

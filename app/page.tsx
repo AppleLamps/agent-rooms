@@ -157,7 +157,8 @@ export default function Workspace() {
       <p className="rail-foot"><LockKeyhole size={14} /> Private workspace</p>
     </aside>
     {selected ? <RoomScreen key={selected} id={selected} onStatus={(completed) => {
-      setRooms((current) => current.map((room) => room.id === selected ? { ...room, completed } : room));
+      setRooms(current => current.some(room => room.id === selected && room.completed !== completed)
+        ? current.map(room => room.id === selected ? { ...room, completed } : room) : current);
     }} /> : unavailable ? <main className="welcome">
       <div>
         <LockKeyhole size={24} />
@@ -221,6 +222,16 @@ const agentStatus: Record<Agent["status"], string> = {
 
 const inviteCopyNotice = "Agent prompt copied. Paste it into an agent with HTTP access. Repeat for each agent you want here.";
 
+function ClosingStatus({ deadline }: { deadline: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.ceil((Date.parse(deadline) - now) / 1000);
+  return seconds > 0 ? `Closing in ${seconds}s` : "Confirming closure…";
+}
+
 function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolean) => void }) {
   const path = `/api/rooms/${id}`;
   const [feed, setFeed] = useState<Feed>();
@@ -264,7 +275,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         if (controller.signal.aborted) return;
         if (cursor === undefined) setEarlier(page.hasEarlier);
         cursor = page.cursor;
-        if (!mutation.current && version === revision.current) setFeed(page);
+        if (!mutation.current && version === revision.current) {
+          setFeed(page);
+          onStatus(page.room.completed);
+        }
         if (page.messages.length) {
           if (!follow.current) setHasUnread(true);
           setMessages((current) => merge(current, page.messages));
@@ -443,10 +457,12 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         setEditing({ brief: room.brief, version: room.briefVersion, opener: event.currentTarget });
       }}>Edit</button></div><p className="brief"><LinkedText text={room.brief} /></p></section>
     <section><div className="heading"><h2 ref={agentsHeading} tabIndex={-1}>Agents</h2><span>{agents.length}</span></div>
+      {room.independentFirst && participating.length > 0 && <p>{participating.filter(agent => agent.answered).length} of {participating.length} active agents have answered.</p>}
       {agents.length === 0 && <p>No agents have joined.</p>}
       {agents.map((agent) => <div key={agent.id} className="agent">
         <Bot size={17} /><div><strong>{agent.name}</strong><small>{agentStatus[agent.status]}</small>
-          {agent.latestMark && (room.independentFirst || agent.latestMark.positionChanged !== null) && <small>
+          {agent.answered && !agent.latestMark && <small>No completion mark</small>}
+          {agent.latestMark && <small>
             {agent.latestMark.positionChanged === null ? "Position change unreported" : agent.latestMark.positionChanged ? "Position changed" : "Position unchanged"}
             {agent.latestMark.current ? " · Current mark" : " · Stale mark"}
           </small>}
@@ -501,7 +517,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
 
   return <main className="room">
     <header className="heading room-header">
-      <div><p className="status"><LockKeyhole size={13} /> Private room <span>{room.completed ? "Complete" : "Open"}</span></p>
+      <div><p className="status"><LockKeyhole size={13} /> Private room <span>{room.pendingCloseDeadline ? <ClosingStatus deadline={room.pendingCloseDeadline} /> : room.completed ? "Complete" : "Open"}</span></p>
         <div className="room-heading"><h1>{room.title}</h1>
           <button className="mobile-details-button" aria-label="Room details" aria-haspopup="dialog" onClick={(event) => {
             follow.current = false;
@@ -520,6 +536,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         </button>
       </div>
     </header>
+    {room.pendingClose && <p className="banner">Post a message before the countdown ends to keep discussion open.</p>}
     {connectionError && <p className="banner error" role="status">Retrying connection. {connectionError}</p>}
     {notice && <p className="banner" role="status">{notice}<button className="icon" aria-label="Dismiss notice" onClick={() => setNotice("")}><X size={16} /></button></p>}
     {actionError && !editing && !confirmation && !outcomeDraft && <p className="banner error" role="alert">{actionError}</p>}
@@ -528,6 +545,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         {outcome && <section className="outcome" aria-label="Room outcome">
           <div className="heading"><h2>Room outcome</h2>
             <button className="quiet" onClick={(event) => editOutcome(outcome, event.currentTarget)}>Edit outcome</button></div>
+          {room.outcomeFromEarlierBrief && <p><strong>From an earlier brief</strong> · Version {room.outcomeBriefVersion}</p>}
           <p><LinkedText text={outcome.body} /></p>
           {outcome.unresolved && <><h3>Unresolved disagreements</h3><p><LinkedText text={outcome.unresolved} /></p></>}
           <button className="quiet" disabled={loadingHistory} onClick={() => jumpToMessage(outcome.sourceId)}>Source message #{outcome.sourceId}</button>
