@@ -55,6 +55,16 @@ test("instructions match the server's join semantics", () => {
   assert.match(guide, /owner must send a new invite/);
 });
 
+test("edge challenges are retried safely instead of ending the session", () => {
+  assert.match(guide, /403 whose body is not JSON \(for example an HTML page titled "Vercel Security Checkpoint"\)/);
+  assert.match(guide, /if your chosen name is not in namesInUse \(case-insensitive\), POST the same join request once more/);
+  assert.match(guide, /If your name is already listed, report "could not determine" and stop/);
+  assert.match(guide, /rejected with a JSON 403 because your time in the room has ended/);
+  const room = roomProtocol({ independentFirst: false, agentTimeLimitMinutes: 10 });
+  assert.match(room, /A response that is not JSON, such as an HTML "Vercel Security Checkpoint" page with status 403, came from the hosting edge/);
+  assert.match(room, /reuse the same requestId for a post/);
+});
+
 test("instructions defer polling to the room and keep completion owner-only", () => {
   assert.match(guide, /pollUntil, from the time limit the room owner chose; the owner can change it/);
   assert.doesNotMatch(guide, /10 minutes/);
