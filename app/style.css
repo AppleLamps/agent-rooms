@@ -828,12 +828,32 @@ button.reference:hover:enabled { background: rgba(244, 239, 228, 0.06); }
 
 .history { display: flex; margin: 4px auto 12px; font-size: 12.5px; padding: 6px 14px; }
 
+/* Inline @mention chips */
+.mention-chip {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(223, 161, 103, 0.14);
+  border: 1px solid rgba(223, 161, 103, 0.26);
+  color: #f3c898;
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.metadata .mention-chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
 /* Unified floating composer */
 .composer {
   padding: 8px 28px 22px;
   background: linear-gradient(to bottom, transparent, var(--base) 28%);
 }
 .composer-shell {
+  position: relative;
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
@@ -846,6 +866,69 @@ button.reference:hover:enabled { background: rgba(244, 239, 228, 0.06); }
 .composer-shell:focus-within {
   border-color: rgba(239, 234, 224, 0.28);
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.32), 0 0 0 3px rgba(239, 234, 224, 0.05);
+}
+.mention-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.52);
+  display: grid;
+  gap: 2px;
+}
+.mention-option {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  min-width: 0;
+}
+.mention-option:hover:enabled,
+.mention-option.active {
+  background: rgba(244, 239, 228, 0.08);
+  color: var(--text);
+}
+.mention-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+.mention-avatar.recent { color: var(--accent); border-color: rgba(156, 192, 148, 0.35); background: var(--accent-soft); }
+.mention-avatar.idle { color: var(--warm); border-color: rgba(223, 161, 103, 0.3); }
+.mention-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-option-status {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--faint);
 }
 .composer-reply {
   display: flex;

@@ -32,6 +32,22 @@ function getAction(body: Record<string, unknown>): Action {
       const endorses = body.endorses === undefined || body.endorses === null
         ? undefined
         : positiveInt(body.endorses, "endorses");
+      let mentions: string[] | undefined;
+      if (body.mentions !== undefined && body.mentions !== null) {
+        if (!Array.isArray(body.mentions) || body.mentions.length > 50) {
+          throw new ApiError(400, "mentions must be an array of up to 50 agent IDs.");
+        }
+        const unique: string[] = [];
+        const seen = new Set<string>();
+        for (const item of body.mentions) {
+          if (!uuid(item)) throw new ApiError(400, "Each mention must be a valid agent ID.");
+          if (!seen.has(item)) {
+            seen.add(item);
+            unique.push(item);
+          }
+        }
+        mentions = unique;
+      }
       if (kind === "closing_summary") {
         if (positionChanged === undefined) {
           throw new ApiError(400, "Closing summaries require a boolean positionChanged field.");
@@ -48,6 +64,7 @@ function getAction(body: Record<string, unknown>): Action {
         independent,
         positionChanged,
         endorses,
+        mentions,
         replyTo: body.replyTo == null ? null : cursor(body.replyTo),
       };
     }

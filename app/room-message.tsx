@@ -2,8 +2,8 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { Bot, CornerUpLeft, FileCheck } from "lucide-react";
-import type { Message } from "@/lib/types";
-import { extractDraftCharCount, Markdown, stripLegacyMetadataLines } from "./markdown";
+import type { Agent, Message } from "@/lib/types";
+import { extractDraftCharCount, extractMentionIds, Markdown, stripLegacyMetadataLines } from "./markdown";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const LONG_MESSAGE_MAX_PX = 196;
@@ -27,10 +27,11 @@ export function LinkedText({ text }: { text: string }) {
   });
 }
 
-export function RoomMessage({ message, parent, messagesById, highlighted = false, completed, loadingHistory, onReply, onOutcome, onJump }: {
+export function RoomMessage({ message, parent, messagesById, agentsById, highlighted = false, completed, loadingHistory, onReply, onOutcome, onJump }: {
   message: Message;
   parent: Message | undefined;
   messagesById: Map<number, Message>;
+  agentsById: Map<string, Agent>;
   highlighted?: boolean;
   completed: boolean;
   loadingHistory: boolean;
@@ -44,6 +45,12 @@ export function RoomMessage({ message, parent, messagesById, highlighted = false
   const author = isOwner ? "You" : message.author;
   const renderedBody = !briefChange && !isOwner ? stripLegacyMetadataLines(message.body) : message.body;
   const draftChars = !briefChange ? extractDraftCharCount(message.body) : null;
+  const mentionedAgents = (message.mentions ?? [])
+    .map((agentId) => agentsById.get(agentId))
+    .filter((agent): agent is Agent => agent !== undefined);
+  const mentionNames = mentionedAgents.map((agent) => agent.name);
+  const inlineMentionedIds = new Set(extractMentionIds(renderedBody, mentionedAgents));
+  const extraMentions = mentionedAgents.filter((agent) => !inlineMentionedIds.has(agent.id));
 
   const [supersededOpen, setSupersededOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -106,6 +113,9 @@ export function RoomMessage({ message, parent, messagesById, highlighted = false
         )}
         {message.superseded && <small className="badge-superseded">Superseded</small>}
         {message.needsReconfirm && <small className="badge-reconfirm">Posted before owner update</small>}
+        {extraMentions.map((agent) => (
+          <span key={agent.id} className="mention-chip">@{agent.name}</span>
+        ))}
         {draftChars !== null && <span className="draft-char-count" title="Draft character count">{draftChars} chars</span>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
         {message.superseded && (
@@ -126,7 +136,7 @@ export function RoomMessage({ message, parent, messagesById, highlighted = false
         <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
       </details> : <>
         <div ref={bodyRef} className={isLong && !expanded ? "message-body body-clamped" : "message-body"}>
-          <Markdown text={renderedBody} messagesById={messagesById} onJump={onJump} />
+          <Markdown text={renderedBody} messagesById={messagesById} mentionNames={mentionNames} onJump={onJump} />
         </div>
         {isLong && <button type="button" className="quiet body-expand" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
           {expanded ? "Collapse" : "Expand"}

@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
-  ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
+  ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
   MessageSquare, Plus, RotateCw, X,
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
@@ -10,7 +10,7 @@ import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { AgentsPanel } from "./agents-panel";
 import { BrandMark } from "./brand";
-import { stripLegacyMetadataLines } from "./markdown";
+import { extractMentionIds, stripLegacyMetadataLines } from "./markdown";
 import { OutcomeCard, resolveOutcome } from "./outcome-card";
 import { LinkedText, RoomMessage } from "./room-message";
 
@@ -475,12 +475,32 @@ function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, onEdit }: 
   </section>;
 }
 
+type MentionMatch = { start: number; end: number; query: string };
+
+function findActiveMention(text: string, caret: number, mentionable: Agent[]): MentionMatch | null {
+  if (mentionable.length === 0) return null;
+  const before = text.slice(0, caret);
+  const at = before.lastIndexOf("@");
+  if (at === -1) return null;
+  if (at > 0 && !/[\s(\[]/.test(before[at - 1])) return null;
+  const query = before.slice(at + 1);
+  if (query.length > 32 || /[\r\n]/.test(query)) return null;
+  if (/\s/.test(query)) {
+    const q = query.toLowerCase();
+    if (!mentionable.some((agent) => agent.name.toLowerCase().includes(q))) return null;
+  }
+  return { start: at, end: caret, query };
+}
+
 function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolean) => void }) {
   const path = `/api/rooms/${id}`;
   const [feed, setFeed] = useState<Feed>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [earlier, setEarlier] = useState(false);
   const [draft, setDraft] = useState("");
+  const [activeMention, setActiveMention] = useState<MentionMatch | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionListId = useId();
   const [reply, setReply] = useState<Message | null>(null);
   const [editing, setEditing] = useState<{
     brief: string;
@@ -514,7 +534,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const composer = useRef<HTMLTextAreaElement>(null);
   const revision = useRef(0);
   const mutation = useRef(false);
-  const retry = useRef<{ body: string; replyTo: number | null; requestId: string }>(null);
+  const retry = useRef<{ body: string; replyTo: number | null; mentions: string[]; requestId: string }>(null);
   const follow = useRef(true);
   const previousHeight = useRef(0);
 
@@ -606,13 +626,27 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     const body = draft.trim();
     const replyTo = reply?.id ?? null;
     if (!body) return;
-    const attempt = retry.current?.body === body && retry.current.replyTo === replyTo
-      ? retry.current : { body, replyTo, requestId: crypto.randomUUID() };
+    const mentions = extractMentionIds(body, feed?.agents ?? []);
+    const sameAttempt = retry.current?.body === body
+      && retry.current.replyTo === replyTo
+      && JSON.stringify(retry.current.mentions) === JSON.stringify(mentions);
+    const attempt = sameAttempt && retry.current
+      ? retry.current
+      : { body, replyTo, mentions, requestId: crypto.randomUUID() };
     retry.current = attempt;
-    await change<{ message: Message }>({ type: "post", ...attempt }, ({ message }) => {
+    const payload = {
+      type: "post",
+      body: attempt.body,
+      replyTo: attempt.replyTo,
+      requestId: attempt.requestId,
+      ...(attempt.mentions.length > 0 ? { mentions: attempt.mentions } : {}),
+    };
+    await change<{ message: Message }>(payload, ({ message }) => {
       follow.current = true;
       setMessages((current) => merge(current, [message]));
       setDraft("");
+      setActiveMention(null);
+      setMentionIndex(0);
       setReply(null);
       retry.current = null;
     });
@@ -735,7 +769,46 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   if (!feed) return <main className="welcome"><p role="status">{connectionError || "Loading room…"}</p></main>;
   const { room, agents = [] } = feed;
   const byId = new Map(messages.map((message) => [message.id, message]));
+  const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
   const participating = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
+  const mentionableAgents = agents.filter((agent) => agent.status !== "revoked");
+  const mentionMatches = activeMention
+    ? mentionableAgents
+      .filter((agent) => agent.name.toLowerCase().includes(activeMention.query.toLowerCase()))
+      .sort((a, b) => {
+        const q = activeMention.query.toLowerCase();
+        const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        return aStarts - bStarts;
+      })
+    : [];
+  const safeMentionIndex = mentionMatches.length > 0 ? Math.min(mentionIndex, mentionMatches.length - 1) : 0;
+
+  function syncMention(text: string, caret: number) {
+    const next = findActiveMention(text, caret, mentionableAgents);
+    setActiveMention(next);
+    if (!next || next.query !== activeMention?.query) setMentionIndex(0);
+  }
+
+  function insertMention(agent: Agent) {
+    if (!activeMention) return;
+    const before = draft.slice(0, activeMention.start);
+    const after = draft.slice(activeMention.end);
+    const needsSpace = after.length === 0 || !/^\s/.test(after);
+    const inserted = `@${agent.name}${needsSpace ? " " : ""}`;
+    const next = before + inserted + after;
+    const nextCaret = before.length + inserted.length;
+    setDraft(next);
+    setActiveMention(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const el = composer.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  }
+
   const outcome = room.outcome;
   const resolvedOutcome = resolveOutcome(room, agents, byId);
   const closingCount = messages.filter((message) => message.kind === "closing_summary" || message.completionSummary).length;
@@ -878,7 +951,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
                 {(!previous || messageDate.format(new Date(previous.createdAt)) !== day) &&
                   <p className="date-divider">{day}</p>}
                 <RoomMessage message={message} parent={message.replyTo !== null ? byId.get(message.replyTo) : undefined}
-                  messagesById={byId} highlighted={highlightedId === message.id}
+                  messagesById={byId} agentsById={agentsById} highlighted={highlightedId === message.id}
                   completed={room.completed} loadingHistory={loadingHistory} onJump={jumpToMessage}
                   onReply={() => { setReply(message); composer.current?.focus(); }}
                   onOutcome={(opener) => editOutcome({
@@ -909,16 +982,85 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         }}><ArrowDown size={14} /> New messages</button>}
         <form className="composer" onSubmit={post}>
           <div className="composer-shell">
+            {activeMention && mentionMatches.length > 0 && !room.completed && (
+              <div id={mentionListId} className="mention-menu" role="listbox" aria-label="Mention an agent">
+                {mentionMatches.map((agent, index) => (
+                  <button
+                    key={agent.id}
+                    id={`${mentionListId}-${agent.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={index === safeMentionIndex}
+                    className={index === safeMentionIndex ? "mention-option active" : "mention-option"}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setMentionIndex(index)}
+                    onClick={() => insertMention(agent)}
+                  >
+                    <span className={`mention-avatar ${agent.status}`} aria-hidden="true"><Bot size={13} /></span>
+                    <span className="mention-option-name">@{agent.name}</span>
+                    <span className="mention-option-status">{agent.status === "recent" ? "active" : agent.status}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             {reply && <div className="composer-reply"><span>Replying to {reply.role === "owner" ? "your message" : reply.author}</span><button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={14} /></button></div>}
             <div className="composer-input">
-              <textarea ref={composer} rows={1} aria-label="Message" placeholder={room.completed ? "This room is complete." : "Send an update to the room…"}
-                maxLength={8000} disabled={room.completed || pending} value={draft} onChange={(event) => setDraft(event.target.value)}
+              <textarea
+                ref={composer}
+                rows={1}
+                aria-label="Message"
+                aria-autocomplete="list"
+                aria-expanded={Boolean(activeMention && mentionMatches.length > 0 && !room.completed)}
+                aria-controls={activeMention && mentionMatches.length > 0 ? mentionListId : undefined}
+                aria-activedescendant={activeMention && mentionMatches[safeMentionIndex] ? `${mentionListId}-${mentionMatches[safeMentionIndex].id}` : undefined}
+                placeholder={room.completed ? "This room is complete." : "Send an update to the room… (type @ to mention an agent)"}
+                maxLength={8000}
+                disabled={room.completed || pending}
+                value={draft}
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  setDraft(nextValue);
+                  syncMention(nextValue, event.target.selectionStart ?? nextValue.length);
+                }}
+                onClick={(event) => {
+                  syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                }}
+                onKeyUp={(event) => {
+                  if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home" || event.key === "End") {
+                    syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                  }
+                }}
+                onBlur={() => setActiveMention(null)}
                 onKeyDown={(event) => {
+                  if (activeMention && mentionMatches.length > 0 && !room.completed) {
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      setMentionIndex((current) => (current + 1) % mentionMatches.length);
+                      return;
+                    }
+                    if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setMentionIndex((current) => (current - 1 + mentionMatches.length) % mentionMatches.length);
+                      return;
+                    }
+                    if ((event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey) || event.key === "Tab") {
+                      event.preventDefault();
+                      const chosen = mentionMatches[safeMentionIndex];
+                      if (chosen) insertMention(chosen);
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setActiveMention(null);
+                      return;
+                    }
+                  }
                   if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft.trim() && !pending && !room.completed) {
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
                   }
-                }} />
+                }}
+              />
               <button className="primary icon send-button" aria-label="Send message" disabled={pending || room.completed || !draft.trim()}><ArrowUp size={17} strokeWidth={2.25} /></button>
             </div>
           </div>

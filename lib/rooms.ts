@@ -45,6 +45,7 @@ function messageColumnsSql(latestParam?: string) {
     reply_to as "replyTo", created_at as "createdAt",
     case when author_id is null then 'owner' else 'agent' end as role,
     brief_change as "briefChange", ${isClosingSql} as "completionSummary",
+    coalesce(mentions, '[]'::jsonb) as mentions,
     (select parent.author from messages parent
       where parent.room_id = messages.room_id and parent.id = messages.reply_to) as "replyAuthor"`;
 }
@@ -251,6 +252,10 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     reconfirmNeeded = Boolean(agentClosing?.needsReconfirm);
   }
 
+  const mentionedIn = actor.role === "agent"
+    ? messages.filter((message) => message.mentions.includes(actor.id)).map((message) => message.id)
+    : undefined;
+
   const feed: Feed = {
     room,
     messages,
@@ -261,6 +266,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     role: actor.role,
     ...(withheld && { withheld: true }),
     ...(reconfirmNeeded !== undefined && { reconfirmNeeded }),
+    ...(mentionedIn !== undefined && { mentionedIn }),
   };
   if (actor.role === "owner") {
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
@@ -326,7 +332,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
 }
 
 export type Action =
-  | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; body: string; replyTo: number | null; requestId: string }
+  | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; mentions?: string[]; body: string; replyTo: number | null; requestId: string }
   | { type: "brief"; brief: string; version: number; deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null }
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
@@ -434,6 +440,7 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   const kind: MessageKind = action.kind ?? "message";
   const positionChanged = action.positionChanged ?? null;
   const endorses = action.endorses ?? null;
+  const mentions = action.mentions ? Array.from(new Set(action.mentions)) : [];
 
   const [previous] = await query<Message & { authorId: string | null }>(`select ${messageColumns}, author_id as "authorId"
     from messages where room_id = $1 and request_id = $2`, [id, action.requestId]);
@@ -445,6 +452,7 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
       previous.kind !== kind ||
       previous.positionChanged !== positionChanged ||
       previous.endorses !== endorses ||
+      JSON.stringify(previous.mentions ?? []) !== JSON.stringify(mentions) ||
       (previous.selfReportedIndependent !== null && previous.selfReportedIndependent !== (action.independent ?? null))
     ) {
       throw new ApiError(409, "That request ID is already in use.");
@@ -475,14 +483,23 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   if (endorses !== null && !await findMessage(query, id, endorses, withheldNow)) {
     throw new ApiError(400, "The endorsed message does not exist in this room.");
   }
+  if (mentions.length > 0) {
+    const found = await query<{ id: string }>(
+      "select id from agents where room_id = $1 and id = any($2::uuid[])",
+      [id, mentions],
+    );
+    if (found.length !== mentions.length) {
+      throw new ApiError(400, "Mentioned agents must belong to this room.");
+    }
+  }
 
   const selfReportedIndependent = kind === "message" && authorId && !hasPosted ? (action.independent ?? null) : null;
   const serverIndependent = kind === "message" && withheldNow ? true : null;
 
-  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, independent, server_independent, position_changed, endorses)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning ${messageColumns}`,
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, independent, server_independent, position_changed, endorses, mentions)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb) returning ${messageColumns}`,
     [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, kind,
-      selfReportedIndependent, serverIndependent, positionChanged, endorses]);
+      selfReportedIndependent, serverIndependent, positionChanged, endorses, mentions.length > 0 ? JSON.stringify(mentions) : null]);
   await query("update rooms set latest = $2 where id = $1", [id, message.id]);
   return { message };
 }

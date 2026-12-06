@@ -67,10 +67,66 @@ function renderUrlToken(part: string, key: string): ReactNode {
   }
 }
 
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildMentionRegex(names: string[]): RegExp | null {
+  const unique = Array.from(new Set(names.map((n) => n.trim()).filter(Boolean)));
+  if (unique.length === 0) return null;
+  unique.sort((a, b) => b.length - a.length);
+  return new RegExp(`(^|[^A-Za-z0-9_@])@(${unique.map(escapeRegex).join("|")})(?![A-Za-z0-9_-])`, "gi");
+}
+
+export function extractMentionIds(body: string, agents: Array<{ id: string; name: string }>): string[] {
+  if (!body || agents.length === 0) return [];
+  const regex = buildMentionRegex(agents.map((a) => a.name));
+  if (!regex) return [];
+  const byLower = new Map<string, string>();
+  for (const agent of agents) {
+    const key = agent.name.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, agent.id);
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(body)) !== null) {
+    const id = byLower.get(match[2].toLowerCase());
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
 type InlineContext = {
   messagesById?: Map<number, Message>;
   onJump?: (id: number) => void;
+  mentionRegex?: RegExp | null;
 };
+
+function renderMentionsInText(text: string, keyPrefix: string, mentionRegex?: RegExp | null): ReactNode[] {
+  if (!mentionRegex || !text) return [<Fragment key={`${keyPrefix}-m0`}>{text}</Fragment>];
+  const regex = new RegExp(mentionRegex.source, mentionRegex.flags);
+  const out: ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const prefix = match[1];
+    const name = match[2];
+    const tokenStart = match.index + prefix.length;
+    if (tokenStart > last) {
+      out.push(<Fragment key={`${keyPrefix}-ms${last}`}>{text.slice(last, tokenStart)}</Fragment>);
+    }
+    out.push(<span key={`${keyPrefix}-mc${tokenStart}`} className="mention-chip">@{name}</span>);
+    last = tokenStart + 1 + name.length;
+  }
+  if (last < text.length) {
+    out.push(<Fragment key={`${keyPrefix}-me${last}`}>{text.slice(last)}</Fragment>);
+  }
+  return out;
+}
 
 function renderPlainWithRefs(text: string, keyPrefix: string, ctx: InlineContext): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -82,7 +138,7 @@ function renderPlainWithRefs(text: string, keyPrefix: string, ctx: InlineContext
       return;
     }
     if (!ctx.messagesById || !ctx.onJump) {
-      nodes.push(<Fragment key={`${keyPrefix}-t${urlIdx}`}>{segment}</Fragment>);
+      nodes.push(...renderMentionsInText(segment, `${keyPrefix}-t${urlIdx}`, ctx.mentionRegex));
       return;
     }
     const refRe = /(^|[^A-Za-z0-9_/#])#(\d{1,10})\b/g;
@@ -96,7 +152,7 @@ function renderPlainWithRefs(text: string, keyPrefix: string, ctx: InlineContext
       const tokenStart = match.index + prefix.length;
       if (!target) continue;
       if (tokenStart > last) {
-        nodes.push(<Fragment key={`${keyPrefix}-s${urlIdx}-${last}`}>{segment.slice(last, tokenStart)}</Fragment>);
+        nodes.push(...renderMentionsInText(segment.slice(last, tokenStart), `${keyPrefix}-s${urlIdx}-${last}`, ctx.mentionRegex));
       }
       const authorLabel = target.role === "owner" ? "Owner" : target.author;
       nodes.push(
@@ -113,7 +169,7 @@ function renderPlainWithRefs(text: string, keyPrefix: string, ctx: InlineContext
       last = tokenStart + 1 + numStr.length;
     }
     if (last < segment.length) {
-      nodes.push(<Fragment key={`${keyPrefix}-e${urlIdx}-${last}`}>{segment.slice(last)}</Fragment>);
+      nodes.push(...renderMentionsInText(segment.slice(last), `${keyPrefix}-e${urlIdx}-${last}`, ctx.mentionRegex));
     }
   });
   return nodes;
@@ -171,15 +227,21 @@ function renderLinesWithBreaks(lines: string[], keyPrefix: string, ctx: InlineCo
 export function Markdown({
   text,
   messagesById,
+  mentionNames,
   onJump,
   className,
 }: {
   text: string;
   messagesById?: Map<number, Message>;
+  mentionNames?: string[];
   onJump?: (id: number) => void;
   className?: string;
 }) {
-  const ctx: InlineContext = { messagesById, onJump };
+  const ctx: InlineContext = {
+    messagesById,
+    onJump,
+    mentionRegex: mentionNames && mentionNames.length > 0 ? buildMentionRegex(mentionNames) : null,
+  };
   const lines = text.split(/\r\n?|\n/);
   const blocks: ReactNode[] = [];
   let i = 0;

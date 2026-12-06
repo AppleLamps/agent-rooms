@@ -40,6 +40,7 @@ export type Message = {
   needsReconfirm: boolean;
   completionSummary: boolean;
   briefChange: BriefChange | null;
+  mentions: string[];
 };
 export type AgentClosing = {
   messageId: number;
@@ -67,6 +68,7 @@ export type Feed = {
   cursor: number;
   withheld?: boolean;
   reconfirmNeeded?: boolean;
+  mentionedIn?: number[];
   hasEarlier: boolean;
   hasMore: boolean;
   role: "owner" | "agent";
