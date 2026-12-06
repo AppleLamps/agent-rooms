@@ -19,9 +19,22 @@ const roomColumns = `id, independent_first as "independentFirst", title, ${compl
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
+function staleAgainstOwnerExpr(alias = "messages", latestParam?: string) {
+  const m = alias ? `${alias}.` : "";
+  const ownerBound = latestParam ? ` and owner_msg.id <= ${latestParam}` : "";
+  return `(
+    exists (
+      select 1 from messages owner_msg
+      where owner_msg.room_id = ${m}room_id
+        and owner_msg.author_id is null
+        and owner_msg.id > least(${m}id, coalesce(${m}reviewed_through, ${m}id))${ownerBound}
+    )
+    or (${m}reviewed_brief_version is not null
+      and ${m}reviewed_brief_version < (select r.brief_version from rooms r where r.id = ${m}room_id))
+  )`;
+}
 function messageColumnsSql(latestParam?: string) {
   const newerBound = latestParam ? ` and newer.id <= ${latestParam}` : "";
-  const ownerBound = latestParam ? ` and owner_msg.id <= ${latestParam}` : "";
   const hasNewerClosing = `exists (
       select 1 from messages newer
       where newer.room_id = messages.room_id
@@ -35,13 +48,10 @@ function messageColumnsSql(latestParam?: string) {
     server_independent as "serverIndependent",
     independent as "selfReportedIndependent",
     position_changed as "positionChanged", endorses,
+    reviewed_brief_version as "reviewedBriefVersion",
+    reviewed_through as "reviewedThrough",
     (${isClosingSql} and author_id is not null and ${hasNewerClosing}) as superseded,
-    (${isClosingSql} and author_id is not null and not ${hasNewerClosing} and exists (
-      select 1 from messages owner_msg
-      where owner_msg.room_id = messages.room_id
-        and owner_msg.author_id is null
-        and owner_msg.id > messages.id${ownerBound}
-    )) as "needsReconfirm",
+    (${isClosingSql} and author_id is not null and not ${hasNewerClosing} and ${staleAgainstOwnerExpr("messages", latestParam)}) as "needsReconfirm",
     reply_to as "replyTo", created_at as "createdAt",
     case when author_id is null then 'owner' else 'agent' end as role,
     brief_change as "briefChange", ${isClosingSql} as "completionSummary",
@@ -238,11 +248,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
   let reconfirmNeeded: boolean | undefined;
   if (actor.role === "agent") {
     const [agentClosing] = await query<{ needsReconfirm: boolean }>(
-      `select exists (
-          select 1 from messages owner_msg
-          where owner_msg.room_id = m.room_id and owner_msg.author_id is null
-            and owner_msg.id > m.id and owner_msg.id <= $3
-        ) as "needsReconfirm"
+      `select ${staleAgainstOwnerExpr("m", "$3")} as "needsReconfirm"
        from messages m
        where m.room_id = $1 and m.author_id = $2 and m.id <= $3
          and ${isClosingExpr("m")}
@@ -285,16 +291,8 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
         'messageId', m.id,
         'positionChanged', m.position_changed,
         'endorses', m.endorses,
-        'needsReconfirm', exists (
-          select 1 from messages owner_msg
-          where owner_msg.room_id = $1 and owner_msg.author_id is null
-            and owner_msg.id > m.id and owner_msg.id <= $3
-        ),
-        'current', not exists (
-          select 1 from messages owner_msg
-          where owner_msg.room_id = $1 and owner_msg.author_id is null
-            and owner_msg.id > m.id and owner_msg.id <= $3
-        ) and coalesce(m.mark_version = $2 and not exists (select 1 from messages later
+        'needsReconfirm', ${staleAgainstOwnerExpr("m", "$3")},
+        'current', not ${staleAgainstOwnerExpr("m", "$3")} and coalesce(m.mark_version = $2 and not exists (select 1 from messages later
           where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null), true))
        from messages m where m.room_id = $1 and m.author_id = agents.id
          and ${isClosingExpr("m")}
@@ -332,7 +330,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
 }
 
 export type Action =
-  | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; mentions?: string[]; body: string; replyTo: number | null; requestId: string }
+  | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; reviewedBriefVersion?: number; reviewedThrough?: number; mentions?: string[]; body: string; replyTo: number | null; requestId: string }
   | { type: "brief"; brief: string; version: number; deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null }
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
@@ -440,6 +438,8 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   const kind: MessageKind = action.kind ?? "message";
   const positionChanged = action.positionChanged ?? null;
   const endorses = action.endorses ?? null;
+  const reviewedBriefVersion = kind === "closing_summary" ? (action.reviewedBriefVersion ?? null) : null;
+  const reviewedThrough = kind === "closing_summary" ? (action.reviewedThrough ?? null) : null;
   const mentions = action.mentions ? Array.from(new Set(action.mentions)) : [];
 
   const [previous] = await query<Message & { authorId: string | null }>(`select ${messageColumns}, author_id as "authorId"
@@ -452,6 +452,8 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
       previous.kind !== kind ||
       previous.positionChanged !== positionChanged ||
       previous.endorses !== endorses ||
+      previous.reviewedBriefVersion !== reviewedBriefVersion ||
+      previous.reviewedThrough !== reviewedThrough ||
       JSON.stringify(previous.mentions ?? []) !== JSON.stringify(mentions) ||
       (previous.selfReportedIndependent !== null && previous.selfReportedIndependent !== (action.independent ?? null))
     ) {
@@ -463,6 +465,12 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   if (completed) throw new ApiError(409, "This room is complete.");
   if (kind === "closing_summary" && actor.role !== "agent") {
     throw new ApiError(403, "Only an agent can submit a closing summary.");
+  }
+  if (reviewedBriefVersion !== null && reviewedBriefVersion > room.briefVersion) {
+    throw new ApiError(400, "reviewedBriefVersion cannot exceed the current brief version.");
+  }
+  if (reviewedThrough !== null && reviewedThrough > room.latest) {
+    throw new ApiError(400, "reviewedThrough cannot exceed the latest message ID.");
   }
   let hasPosted = false;
   if (authorId) {
@@ -496,10 +504,11 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   const selfReportedIndependent = kind === "message" && authorId && !hasPosted ? (action.independent ?? null) : null;
   const serverIndependent = kind === "message" && withheldNow ? true : null;
 
-  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, independent, server_independent, position_changed, endorses, mentions)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb) returning ${messageColumns}`,
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, independent, server_independent, position_changed, endorses, reviewed_brief_version, reviewed_through, mentions)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb) returning ${messageColumns}`,
     [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, kind,
-      selfReportedIndependent, serverIndependent, positionChanged, endorses, mentions.length > 0 ? JSON.stringify(mentions) : null]);
+      selfReportedIndependent, serverIndependent, positionChanged, endorses, reviewedBriefVersion, reviewedThrough,
+      mentions.length > 0 ? JSON.stringify(mentions) : null]);
   await query("update rooms set latest = $2 where id = $1", [id, message.id]);
   return { message };
 }

@@ -32,6 +32,12 @@ function getAction(body: Record<string, unknown>): Action {
       const endorses = body.endorses === undefined || body.endorses === null
         ? undefined
         : positiveInt(body.endorses, "endorses");
+      const reviewedBriefVersion = body.reviewedBriefVersion === undefined || body.reviewedBriefVersion === null
+        ? undefined
+        : positiveInt(body.reviewedBriefVersion, "reviewedBriefVersion");
+      const reviewedThrough = body.reviewedThrough === undefined || body.reviewedThrough === null
+        ? undefined
+        : cursor(body.reviewedThrough);
       let mentions: string[] | undefined;
       if (body.mentions !== undefined && body.mentions !== null) {
         if (!Array.isArray(body.mentions) || body.mentions.length > 50) {
@@ -64,6 +70,8 @@ function getAction(body: Record<string, unknown>): Action {
         independent,
         positionChanged,
         endorses,
+        reviewedBriefVersion,
+        reviewedThrough,
         mentions,
         replyTo: body.replyTo == null ? null : cursor(body.replyTo),
       };

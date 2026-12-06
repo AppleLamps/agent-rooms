@@ -310,7 +310,8 @@ function merge(current: Message[], incoming: Message[]) {
   return sorted.map((message) => {
     if (message.role !== "agent" || !(message.kind === "closing_summary" || message.completionSummary)) return message;
     const superseded = message.superseded || (latestClosingByAuthor.get(message.author) ?? message.id) > message.id;
-    const needsReconfirm = !superseded && (message.needsReconfirm || latestOwnerId > message.id);
+    const reviewedBoundary = message.reviewedThrough !== null ? Math.min(message.id, message.reviewedThrough) : message.id;
+    const needsReconfirm = !superseded && (message.needsReconfirm || latestOwnerId > reviewedBoundary);
     if (superseded === message.superseded && needsReconfirm === message.needsReconfirm) return message;
     return { ...message, superseded, needsReconfirm };
   });

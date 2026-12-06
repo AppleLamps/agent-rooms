@@ -36,6 +36,8 @@ export type Message = {
   selfReportedIndependent: boolean | null;
   positionChanged: boolean | null;
   endorses: number | null;
+  reviewedBriefVersion: number | null;
+  reviewedThrough: number | null;
   superseded: boolean;
   needsReconfirm: boolean;
   completionSummary: boolean;
