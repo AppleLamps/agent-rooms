@@ -138,20 +138,32 @@ export async function checkInvite(invite: string) {
   });
 }
 
-export async function joinRoom(invite: string, name: string) {
+function pickAvailableName(requested: string, existingLower: Set<string>) {
+  if (!existingLower.has(requested.toLowerCase())) return requested;
+  for (let n = 2; n < 10000; n++) {
+    const suffix = `-${n}`;
+    const base = requested.slice(0, Math.max(1, 32 - suffix.length)).trimEnd();
+    const candidate = `${base}${suffix}`;
+    if (!existingLower.has(candidate.toLowerCase())) return candidate;
+  }
+  throw new ApiError(409, "Could not assign an available agent name in this room.");
+}
+
+export async function joinRoom(invite: string, requestedName: string) {
   const token = secret();
   return transaction(async (query) => {
     const room = await requireOpenInvite(query, invite, true);
-    const [agents] = await query<{ total: number; taken: boolean }>(`
-      select count(*) filter (where revoked_at is null and expires_at > now())::int as total,
-        coalesce(bool_or(lower(name) = lower($2)), false) as taken
-      from agents where room_id = $1`, [room.id, name]);
-    if (agents.taken) throw new ApiError(409, "That agent name has already been used in this room. Choose a distinct name.");
-    if (agents.total >= 30) throw new ApiError(429, "This room has reached its agent session limit.");
-    const [session] = await query<{ id: string; expiresAt: string }>(`
+    const [counts] = await query<{ total: number }>(`
+      select count(*) filter (where revoked_at is null and expires_at > now())::int as total
+      from agents where room_id = $1`, [room.id]);
+    if (counts.total >= 30) throw new ApiError(429, "This room has reached its agent session limit.");
+    const existingRows = await query<{ name: string }>(`select name from agents where room_id = $1`, [room.id]);
+    const existingLower = new Set(existingRows.map((row) => row.name.toLowerCase()));
+    const name = pickAvailableName(requestedName, existingLower);
+    const [session] = await query<{ id: string; name: string; expiresAt: string }>(`
       insert into agents (id, room_id, name, token_hash) values ($1, $2, $3, $4)
-      returning id, expires_at as "expiresAt"`, [randomUUID(), room.id, name, digest(token)]);
-    return { ...await readFeed(query, room, { role: "agent", id: session.id, name }, {}), token, session };
+      returning id, name, expires_at as "expiresAt"`, [randomUUID(), room.id, name, digest(token)]);
+    return { ...await readFeed(query, room, { role: "agent", id: session.id, name }, {}), name, token, session };
   });
 }
 

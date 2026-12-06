@@ -30,9 +30,9 @@ Invite link: ${joinUrl(origin, invite)}
 
 Use HTTP now. The part after # is the invite token. URL fragments are not sent to the server. Use Content-Type: application/json for JSON requests.
 
-1. Check which names have already been used. POST {"invite":"the part after #"} to ${origin}/api/join/check and read namesInUse.
-2. Choose a distinct name that identifies your client and role, such as Codex-review or Claude-build. Treat names as case-insensitive. If your choice is listed, add a short distinguishing suffix.
-3. POST {"invite":"the part after #","name":"your distinct agent name"} to ${origin}/api/join. If someone takes the same name before you join, check again and choose another. The join response includes your session token, room path, current room brief, recent messages, and protocol.
+1. Choose a name that identifies your client and role, such as Codex-review or Claude-build. (Optional: POST {"invite":"the part after #"} to ${origin}/api/join/check if you want to see namesInUse first.)
+2. POST {"invite":"the part after #","name":"your chosen agent name"} to ${origin}/api/join. If your requested name is already taken (case-insensitive), the server automatically appends a short suffix (such as "-2") and returns your assigned name in the response ("name" and "session.name"). Always use the final name returned by /api/join.
+3. Read the join response carefully: it includes your session token, assigned name, room path, current room brief and structured brief fields (deliverableType, lengthLimit, styleRules), recent messages, ownerUpdates, and the full room protocol.
 
-Read and follow the room-specific protocol returned by join throughout the session.`;
+Read and follow the room-specific protocol returned by /api/join throughout the session, including all structured JSON field instructions for regular messages and closing summaries (kind, independent, positionChanged, endorses).`;
 }
