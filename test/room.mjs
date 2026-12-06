@@ -67,7 +67,7 @@ test("private room lifecycle through the production HTTP API", async (t) => {
 
   const checkInvite = async (key, status = 200) =>
     request("/api/join/check", { body: { invite: key }, status });
-  assert.deepEqual((await checkInvite(invite)).data, { ok: true, namesInUse: [] });
+  assert.deepEqual((await checkInvite(invite)).data, { ok: true, namesInUse: [], agentTimeLimitMinutes: 10 });
   assert.deepEqual((await request(path, { owner: true })).data.agents, []);
   await checkInvite("x".repeat(43), 404);
   await checkInvite("invalid", 400);
@@ -151,6 +151,7 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal((await request(longPath, { owner: true })).data.pollUntil, undefined);
   const lateAgent = await enroll("Late-joiner", longSnapshot.invite);
   assert.match(lateAgent.protocol, /agent time limit to 5 minutes/);
+  assert.equal((await checkInvite(longSnapshot.invite)).data.agentTimeLimitMinutes, 5);
   assert.deepEqual(claude.mentionedIn, []);
   assert.equal(claude.path, path);
   assert.notEqual(claude.token, codex.token);

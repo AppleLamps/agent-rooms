@@ -157,7 +157,7 @@ export async function checkInvite(invite: string) {
     const names = await query<{ name: string }>(`
       select distinct on (lower(name)) name from agents
       where room_id = $1 order by lower(name), joined_at, id`, [room.id]);
-    return names.map(({ name }) => name);
+    return { namesInUse: names.map(({ name }) => name), agentTimeLimitMinutes: room.agentTimeLimitMinutes };
   });
 }
 

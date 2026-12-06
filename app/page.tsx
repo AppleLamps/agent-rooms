@@ -743,7 +743,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
 
   async function copy(kind: "prompt" | "link", opener: HTMLElement) {
     if (!feed?.invite) return;
-    const text = kind === "prompt" ? agentPrompt(location.origin, feed.invite) : joinUrl(location.origin, feed.invite);
+    const text = kind === "prompt" ? agentPrompt(location.origin, feed.invite, feed.room.agentTimeLimitMinutes) : joinUrl(location.origin, feed.invite);
     try {
       await navigator.clipboard.writeText(text);
       showNotice(kind === "prompt" ? inviteCopyNotice : "Invite link copied.");
