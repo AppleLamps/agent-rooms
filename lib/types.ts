@@ -71,6 +71,11 @@ export type Agent = {
   lastSeen: string;
   status: "recent" | "idle" | "left" | "revoked" | "expired" | "ended";
 };
+export type Participant = {
+  id: string;
+  name: string;
+  active: boolean;
+};
 export type Feed = {
   room: Room;
   messages: Message[];
@@ -79,6 +84,7 @@ export type Feed = {
   withheld?: boolean;
   reconfirmNeeded?: boolean;
   mentionedIn?: number[];
+  participants?: Participant[];
   hasEarlier: boolean;
   hasMore: boolean;
   role: "owner" | "agent";

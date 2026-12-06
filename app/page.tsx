@@ -757,7 +757,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const byId = new Map(messages.map((message) => [message.id, message]));
   const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
   const participating = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
-  const mentionableAgents = agents.filter((agent) => agent.status !== "revoked");
+  const mentionableAgents = participating;
   const mentionMatches = activeMention
     ? mentionableAgents
       .filter((agent) => agent.name.toLowerCase().includes(activeMention.query.toLowerCase()))

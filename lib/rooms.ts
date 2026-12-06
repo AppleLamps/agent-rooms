@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
-import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Room, RoomSummary } from "./types";
+import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
@@ -274,6 +274,14 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     ...(reconfirmNeeded !== undefined && { reconfirmNeeded }),
     ...(mentionedIn !== undefined && { mentionedIn }),
   };
+  if (actor.role === "agent" && !withheld) {
+    feed.participants = await query<Participant>(
+      `select id, name, (revoked_at is null and expires_at > now()) as active
+       from agents where room_id = $1 and revoked_at is null
+       order by (expires_at > now()) desc, joined_at, id`,
+      [id],
+    );
+  }
   if (actor.role === "owner") {
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
     const agentRows = await query<Agent & { latestClosingBody: string | null }>(`select id, name, last_seen as "lastSeen",
