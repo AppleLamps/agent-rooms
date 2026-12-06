@@ -6,6 +6,7 @@ import {
   MessageSquare, Plus, RotateCw, X,
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
+import { evaluateConsensus } from "@/lib/outcome";
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { AgentsPanel } from "./agents-panel";
@@ -326,33 +327,16 @@ type RoomConfirmation = {
 };
 
 function buildCompletionConfirmation(
-  activeAgents: Agent[],
+  agents: Agent[],
   opener: HTMLElement,
   run: () => Promise<void>,
 ): RoomConfirmation {
-  const issues: string[] = [];
-  const validEndorsements: Array<{ name: string; endorses: number }> = [];
+  const { voters, validEndorsements, distinctTargets, issues: baseIssues, agreedId, unanimous } = evaluateConsensus(agents);
+  const issues = [...baseIssues];
 
-  for (const agent of activeAgents) {
-    const closing = agent.latestClosing;
-    if (!closing) {
-      issues.push(`${agent.name}: has not posted a closing summary`);
-    } else if (closing.needsReconfirm) {
-      issues.push(`${agent.name}: closing summary posted before an owner update (needs reconfirmation)`);
-    } else if (closing.endorses === null) {
-      issues.push(`${agent.name}: closing summary does not endorse a message`);
-    } else {
-      validEndorsements.push({ name: agent.name, endorses: closing.endorses });
-    }
-  }
-
-  const distinct = new Set(validEndorsements.map((entry) => entry.endorses));
-  const unanimous = activeAgents.length === 0 || (issues.length === 0 && distinct.size === 1);
-
-  if (unanimous) {
-    const [agreedId] = [...distinct];
-    const lead = activeAgents.length > 0
-      ? `All ${activeAgents.length} active ${activeAgents.length === 1 ? "agent endorses" : "agents endorse"} message #${agreedId}. `
+  if (voters.length === 0 || unanimous) {
+    const lead = voters.length > 0 && agreedId !== null
+      ? `All ${voters.length} of ${voters.length} contributing ${voters.length === 1 ? "agent endorses" : "agents endorse"} message #${agreedId}. `
       : "";
     return {
       opener,
@@ -363,21 +347,22 @@ function buildCompletionConfirmation(
     };
   }
 
-  if (distinct.size > 1) {
+  if (distinctTargets.length > 1) {
     for (const entry of validEndorsements) {
-      issues.push(`${entry.name}: endorses message #${entry.endorses}`);
+      const presence = entry.agent.status === "recent" || entry.agent.status === "idle" ? "" : ` (${entry.agent.status})`;
+      issues.push(`${entry.agent.name}${presence}: endorses message #${entry.endorses}`);
     }
-  } else if (distinct.size === 1 && issues.length > 0) {
-    const [agreedId] = [...distinct];
-    const endorsers = validEndorsements.map((entry) => entry.name).join(", ");
-    issues.push(`${endorsers}: endorses message #${agreedId}`);
+  } else if (distinctTargets.length === 1 && issues.length > 0) {
+    const [targetId] = distinctTargets;
+    const endorsers = validEndorsements.map((entry) => entry.agent.name).join(", ");
+    issues.push(`${endorsers}: endorses message #${targetId}`);
   }
 
   return {
     opener,
     title: "Mark room complete?",
     description: "New joins and posts will stop. Existing agents can read the history and see that the room is complete. You can reopen it anytime.",
-    warning: "Active agents have not reached unanimous consensus on a single endorsed message. You can still complete the room now.",
+    warning: `Recorded positions across ${voters.length} ${voters.length === 1 ? "agent" : "agents"} have not reached unanimous consensus on a single endorsed message. You can still complete the room now.`,
     issues,
     label: "Mark room complete",
     run,
@@ -894,7 +879,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
               void setComplete(false);
               return;
             }
-            ask(buildCompletionConfirmation(participating, event.currentTarget, () => setComplete(true)));
+            ask(buildCompletionConfirmation(agents, event.currentTarget, () => setComplete(true)));
           }}>
             <Check size={14} /> {room.completed ? "Reopen room" : "Mark room complete"}
           </button>

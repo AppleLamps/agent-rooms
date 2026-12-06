@@ -1,4 +1,4 @@
-import { endorsementState, measureOutcomeLength, resolveOutcome } from "./outcome";
+import { endorsementState, measureOutcomeLength, resolveOutcome, votingAgents } from "./outcome";
 import type { Agent, Feed, Message, Room } from "./types";
 
 function markdownText(text: string) {
@@ -101,10 +101,17 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
   const outcomeSection: string[] = [];
   if (resolved) {
     const { measuredText, charCount, limitWarning } = measureOutcomeLength(resolved.body, room.lengthLimit);
-    const originLabel = resolved.source === "saved" ? "Saved" : "Consensus";
+    const listedAgents = votingAgents(agents);
+    const endorsedCount = listedAgents.filter((agent) => endorsementState(agent, resolved.sourceId, resolved.editedFromSource).kind === "endorsed").length;
+    const originLabel = resolved.source === "saved"
+      ? (resolved.editedFromSource ? "Saved (edited by owner)" : "Saved")
+      : "Consensus";
     const metaParts = [
       `Source message #${resolved.sourceId}`,
       originLabel,
+      ...(listedAgents.length > 0
+        ? [`${endorsedCount}/${listedAgents.length} ${resolved.editedFromSource ? `endorsed #${resolved.sourceId}` : "endorsed"}`]
+        : []),
       ...(resolved.fromEarlierBrief
         ? [`**From an earlier brief** (Version ${resolved.briefVersion})`]
         : resolved.briefVersion !== null ? [`Brief version ${resolved.briefVersion}`] : []),
@@ -122,11 +129,10 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
     if (resolved.unresolved) {
       outcomeSection.push("**Unresolved disagreements**", quote(resolved.unresolved));
     }
-    const listedAgents = agents.filter((agent) => agent.status !== "revoked");
     if (listedAgents.length > 0) {
       outcomeSection.push(
-        "### Endorsements",
-        listedAgents.map((agent) => `- ${markdownText(agent.name)} · ${endorsementState(agent, resolved.sourceId).label}`).join("\n"),
+        resolved.editedFromSource ? `### Endorsements of original message #${resolved.sourceId}` : "### Endorsements",
+        listedAgents.map((agent) => `- ${markdownText(agent.name)} · ${endorsementState(agent, resolved.sourceId, resolved.editedFromSource).label}`).join("\n"),
       );
     }
   }

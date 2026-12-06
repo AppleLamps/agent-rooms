@@ -36,6 +36,53 @@ export function extractDraftCharCount(text: string): number | null {
   return draft === null ? null : draft.length;
 }
 
+export function votingAgents(agents: Agent[]): Agent[] {
+  return agents.filter((agent) => {
+    if (agent.status === "revoked") return false;
+    const isActive = agent.status === "recent" || agent.status === "idle";
+    return isActive || agent.answered || agent.latestClosing !== null;
+  });
+}
+
+export type ConsensusSummary = {
+  voters: Agent[];
+  validEndorsements: Array<{ agent: Agent; endorses: number }>;
+  distinctTargets: number[];
+  issues: string[];
+  agreedId: number | null;
+  unanimous: boolean;
+};
+
+export function evaluateConsensus(agents: Agent[]): ConsensusSummary {
+  const voters = votingAgents(agents);
+  const issues: string[] = [];
+  const validEndorsements: Array<{ agent: Agent; endorses: number }> = [];
+
+  for (const agent of voters) {
+    const closing = agent.latestClosing;
+    if (!closing) {
+      issues.push(`${agent.name}: has not posted a closing summary`);
+    } else if (closing.needsReconfirm) {
+      issues.push(`${agent.name}: closing summary posted before an owner update (needs reconfirmation)`);
+    } else if (closing.endorses === null) {
+      issues.push(`${agent.name}: closing summary does not endorse a message`);
+    } else {
+      validEndorsements.push({ agent, endorses: closing.endorses });
+    }
+  }
+
+  const distinctTargets = Array.from(new Set(validEndorsements.map((entry) => entry.endorses)));
+  const unanimous = voters.length > 0 && issues.length === 0 && distinctTargets.length === 1;
+  return {
+    voters,
+    validEndorsements,
+    distinctTargets,
+    issues,
+    agreedId: unanimous ? distinctTargets[0] : null,
+    unanimous,
+  };
+}
+
 export type ResolvedOutcome = {
   source: "saved" | "consensus";
   body: string;
@@ -43,10 +90,24 @@ export type ResolvedOutcome = {
   sourceId: number;
   fromEarlierBrief: boolean;
   briefVersion: number | null;
+  editedFromSource: boolean;
 };
+
+function isEditedFromSource(savedBody: string, sourceMessage: Message | undefined): boolean {
+  if (!sourceMessage) return false;
+  const normalizedSaved = savedBody.trim();
+  const cleanSource = (sourceMessage.briefChange?.after ?? stripLegacyMetadataLines(sourceMessage.body)).trim();
+  if (normalizedSaved === cleanSource) return false;
+  const rawSource = (sourceMessage.briefChange?.after ?? sourceMessage.body).trim();
+  if (normalizedSaved === rawSource) return false;
+  const draft = extractDraftText(sourceMessage.body)?.trim();
+  if (draft && normalizedSaved === draft) return false;
+  return true;
+}
 
 export function resolveOutcome(room: Room, agents: Agent[], byId: Map<number, Message>): ResolvedOutcome | null {
   if (room.outcome) {
+    const sourceMessage = byId.get(room.outcome.sourceId);
     return {
       source: "saved",
       body: room.outcome.body,
@@ -54,24 +115,13 @@ export function resolveOutcome(room: Room, agents: Agent[], byId: Map<number, Me
       sourceId: room.outcome.sourceId,
       fromEarlierBrief: room.outcomeFromEarlierBrief,
       briefVersion: room.outcomeBriefVersion,
+      editedFromSource: isEditedFromSource(room.outcome.body, sourceMessage),
     };
   }
-  const active = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
-  const pool = active.length > 0
-    ? active
-    : agents.filter((agent) => agent.status !== "revoked" && (agent.answered || agent.latestClosing !== null));
-  if (pool.length === 0) return null;
+  const consensus = evaluateConsensus(agents);
+  if (consensus.agreedId === null) return null;
 
-  let endorsedId: number | null = null;
-  for (const agent of pool) {
-    const closing = agent.latestClosing;
-    if (!closing || closing.needsReconfirm || closing.endorses === null) return null;
-    if (endorsedId === null) endorsedId = closing.endorses;
-    else if (endorsedId !== closing.endorses) return null;
-  }
-  if (endorsedId === null) return null;
-
-  const sourceMessage = byId.get(endorsedId);
+  const sourceMessage = byId.get(consensus.agreedId);
   const body = sourceMessage
     ? (sourceMessage.briefChange?.after ?? stripLegacyMetadataLines(sourceMessage.body))
     : "";
@@ -79,13 +129,14 @@ export function resolveOutcome(room: Room, agents: Agent[], byId: Map<number, Me
     source: "consensus",
     body,
     unresolved: "",
-    sourceId: endorsedId,
+    sourceId: consensus.agreedId,
     fromEarlierBrief: false,
     briefVersion: room.briefVersion,
+    editedFromSource: false,
   };
 }
 
-export function endorsementState(agent: Agent, outcomeSourceId: number): {
+export function endorsementState(agent: Agent, outcomeSourceId: number, editedFromSource = false): {
   kind: "endorsed" | "other" | "reconfirm" | "none";
   label: string;
   targetId?: number;
@@ -94,7 +145,12 @@ export function endorsementState(agent: Agent, outcomeSourceId: number): {
   if (!closing) return { kind: "none", label: "No closing yet" };
   if (closing.needsReconfirm) return { kind: "reconfirm", label: "Needs reconfirm" };
   if (closing.endorses === null) return { kind: "none", label: "No closing yet" };
-  if (closing.endorses === outcomeSourceId) return { kind: "endorsed", label: "Endorsed" };
+  if (closing.endorses === outcomeSourceId) {
+    return {
+      kind: "endorsed",
+      label: editedFromSource ? `Endorsed #${outcomeSourceId} (original)` : "Endorsed",
+    };
+  }
   return { kind: "other", label: `Endorses #${closing.endorses}`, targetId: closing.endorses };
 }
 
