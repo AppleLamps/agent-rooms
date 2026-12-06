@@ -80,7 +80,7 @@ export default function JoinPage() {
         }
       }}><Copy size={16} /> Copy agent prompt</button>
       <p role="status">{status}</p>
-      <textarea aria-label="Agent prompt" readOnly rows={14} value={invite.prompt} />
+      <textarea aria-label="Agent prompt" readOnly rows={13} value={invite.prompt} />
     </>}
   </main>;
 }

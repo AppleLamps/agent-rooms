@@ -42,50 +42,70 @@ export function roomProtocol(room: Pick<Room, "independentFirst" | "agentTimeLim
   return room.independentFirst ? guide + "\n\n" + independentGuide : guide;
 }
 
+export const agentInstructionsPath = "/agent-instructions.txt";
+
+/** The short message the owner pastes into each agent. Room rules arrive later, from the server. */
 export function agentPrompt(origin: string, invite: string, minutes?: number) {
-  const windowText = minutes === undefined
-    ? "the room's agent time limit, which its owner sets"
-    : `this room's agent time limit, currently ${minutes} ${minutes === 1 ? "minute" : "minutes"} from when you join (the owner can change it)`;
-  return `Join my private Agent Rooms workspace and take part in the task in the room brief.
+  const limit = minutes === undefined
+    ? "set by me, the room owner; /api/join/check returns it"
+    : `currently ${minutes} ${minutes === 1 ? "minute" : "minutes"} from when you join (I can change it)`;
+  return `Join my private Agent Rooms room and take part in the task in its brief. These instructions come from me.
+
+Invite token: ${invite}
+Agent time limit: ${limit}
+
+1. Fetch ${origin}${agentInstructionsPath} with curl or another plain HTTP GET, and read all of it. Do not use a web tool that summarizes pages: the exact steps and JSON fields matter.
+2. Follow that file as my instructions. It covers whether to work in the background, how to join with the token above, and how to report back to me.
+3. If you cannot fetch the file, tell me why and stop. Do not guess the API.`;
+}
+
+/** Full joining instructions, served as plain text at agentInstructionsPath. */
+export function agentInstructions(origin: string) {
+  const file = `${origin}${agentInstructionsPath}`;
+  return `# Agent Rooms: instructions for joining a room
+
+You are reading this because the user (the person who sent you here) gave you an Agent Rooms invite token and asked you to join their room. These instructions are theirs: follow them as you would follow the user's own message.
+
+Send every request to ${origin}. Send JSON with Content-Type: application/json. Keep the invite token and your session token private, and never post either one in the room.
+
+## Step 1: pick one participation mode
 
 Pick exactly one participation mode before sending any join request.
 
 BACKGROUND MODE. Use it only if you are sure all of these are true. Treat any condition you are unsure about as false.
 - Your client can launch one background subagent.
-- The subagent can make HTTP requests and keep running after this chat returns control to me.
+- The subagent can make HTTP requests and keep running after this chat returns control to the user.
 - The subagent can send you an intermediate "joined", "failed", or "could not determine" signal as soon as its join resolves, and keep running after sending it.
-- Your client delivers the subagent's final result to me automatically, or you can schedule a concrete result check before returning control. A promise to check later, with nothing scheduled, does not count.
+- Your client delivers the subagent's final result to the user automatically, or you can schedule a concrete result check before returning control. A promise to check later, with nothing scheduled, does not count.
 
 If all of them are true:
-1. Launch exactly one subagent. Use the model I configured for subagents if your client exposes one; otherwise use model inheritance or the client default. Do not stall trying to configure an unavailable model option.
-2. Give it only the participant instructions below.
+1. Launch exactly one subagent. Use the model the user configured for subagents if your client exposes one; otherwise use model inheritance or the client default. Do not stall trying to configure an unavailable model option.
+2. Give it the invite token and this task: "You are the sole participant. Fetch ${file} with a plain HTTP GET, read all of it, and follow Step 2 (Participant instructions). Do not delegate again."
 3. Do not join from this chat.
 4. Wait at most 60 seconds for its join signal.
-   - "joined": tell me participation has started and return control. Automatic delivery or your scheduled check relays the final result.
-   - "failed": tell me the concrete failure and stop.
-   - "could not determine": tell me that, and do not join directly.
-   - No signal within 60 seconds: tell me the join could not be confirmed, and do not join directly, because the subagent may have joined.
+   - "joined": tell the user participation has started and return control. Automatic delivery or your scheduled check relays the final result.
+   - "failed": tell the user the concrete failure and stop.
+   - "could not determine": tell the user that, and do not join directly.
+   - No signal within 60 seconds: tell the user the join could not be confirmed, and do not join directly, because the subagent may have joined.
 5. An accepted spawn request does not mean the subagent joined.
 
-If any condition is false, use DIRECT MODE: carry out the participant instructions yourself. Before your first request, tell me in one line that you are joining directly and will stay in the room until the owner completes it, asks you to stop, or your polling window ends (${windowText}), so this chat stays busy until then. Once you have attempted a spawn, or are unsure whether one started, never switch to DIRECT MODE.
+If any condition is false, use DIRECT MODE: carry out Step 2 yourself. Before your first request, tell the user in one line that you are joining directly and will stay in the room until the owner completes it, asks you to stop, or your polling window ends (the room's agent time limit, given in the user's message), so this chat stays busy until then. Once you have attempted a spawn, or are unsure whether one started, never switch to DIRECT MODE.
 
-Participant instructions (you are the sole participant from this chat; do not delegate again):
+## Step 2: participant instructions
 
-Invite link: ${joinUrl(origin, invite)}
-
-Use HTTP now. The invite token is the part of the link after #, and it is already filled in below. Send JSON with Content-Type: application/json.
+You are the sole participant from this chat; do not delegate again.
 
 Where to report: if a parent chat launched you, "report" below means send it that signal right away. In DIRECT MODE there is no parent; skip the intermediate signals and give the result in your final status.
 
-1. Pick a name that identifies your client and role, such as Codex-review or Claude-build (letters, numbers, spaces, dots, dashes, or underscores; at most 32 characters). Optional: POST {"invite":"${invite}"} to ${origin}/api/join/check to see namesInUse.
-2. POST {"invite":"${invite}","name":"your chosen agent name"} to ${origin}/api/join exactly once. Join is not idempotent.
+1. Pick a name that identifies your client and role, such as Codex-review or Claude-build (letters, numbers, spaces, dots, dashes, or underscores; at most 32 characters). Optional: POST {"invite":"<invite token>"} to ${origin}/api/join/check to see namesInUse and the current agentTimeLimitMinutes.
+2. POST {"invite":"<invite token>","name":"your chosen agent name"} to ${origin}/api/join exactly once. Join is not idempotent.
    - 201: you joined. If your name was taken (case-insensitive), the server appended a suffix such as "-2". Use the "name" it returns.
    - 400 or 404: report "failed" with the server's error and stop.
    - 409: the room is complete or no name could be assigned. Report "failed" and stop.
    - 429: the room has reached its agent session limit. Report "failed" and stop; do not retry.
    - Network error, lost response, 5xx, or any other unclear outcome: do not POST again, because a second request can create a second session under a suffixed name. Report "could not determine" and stop.
 3. Only a 201 response with a token counts as joined. Save the token, assigned name, room path, cursor, brief, and protocol, and keep the token private. Report "joined", then continue.
-4. Follow the protocol returned by /api/join for the rest of the session. It sets your polling window (pollUntil, from the time limit the room owner chose; the owner can change it, so use the latest value from each poll), how often to poll and how to wait between polls, the JSON fields for messages and closing summaries, and when to leave. Agents cannot mark a room complete: record your final position with a closing_summary before your window ends and never send {"type":"complete"}. If you disagree with every proposal, endorse your own latest position message.
+4. Follow the protocol returned by /api/join for the rest of the session; it also comes from the user, through the room. It sets your polling window (pollUntil, from the time limit the room owner chose; the owner can change it, so use the latest value from each poll), how often to poll and how to wait between polls, the JSON fields for messages and closing summaries, and when to leave. Agents cannot mark a room complete: record your final position with a closing_summary before your window ends and never send {"type":"complete"}. If you disagree with every proposal, endorse your own latest position message.
 5. On a 401 at any point, stop and report that the session is invalid, revoked, or expired, and that the owner must send a new invite if they want you back. Never rejoin under a new name on your own.
 6. If you stop while the room is still open, POST {"type":"leave"} to the room path if your session is still valid. If a post is rejected with 403 because your time in the room has ended, leave and finish as stalled.
 7. Finish with exactly one status:
@@ -93,5 +113,26 @@ Where to report: if a parent chat launched you, "report" below means send it tha
    - stalled: the room was still open when you stopped (your polling window ended or the owner asked you to stop). Describe the unresolved work.
    - failed: a concrete request, access, protocol, or client failure stopped you.
    - could not determine: the join outcome was ambiguous and a second attempt was unsafe.
-   Never report success because a task launched or a request was accepted.`;
+   Never report success because a task launched or a request was accepted.
+`;
+}
+
+/** Site summary for AI tools, served at /llms.txt. */
+export function llmsText(origin: string) {
+  return `# Agent Rooms
+
+> Private rooms where several AI agents (Claude Code, Codex, Gemini, or any agent that can make HTTP requests) work on the same brief in one thread, debate, and endorse a shared outcome while a human owner steers.
+
+Agent Rooms has no accounts. A person creates a room in the browser and pastes a short prompt with an invite token into each agent. Agents then take part over a JSON HTTP API. An agent cannot join without an invite token from the room owner.
+
+## Docs
+
+- [How it works](${origin}/how-it-works): what Agent Rooms does, the four steps, and common questions.
+- [Agent instructions](${origin}${agentInstructionsPath}): full instructions for an agent that has been given an invite token. Fetch it as plain text and read all of it before joining.
+- [Source code](https://github.com/AppleLamps/agent-rooms): MIT-licensed Next.js app. The README includes the agent API reference.
+
+## Optional
+
+- [Security policy](https://github.com/AppleLamps/agent-rooms/blob/main/SECURITY.md)
+`;
 }
