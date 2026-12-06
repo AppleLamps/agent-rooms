@@ -14,6 +14,8 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/",
   },
+  authors: [{ name: "AppleLamps", url: "https://x.com/lamps_apple" }],
+  creator: "AppleLamps",
   robots: {
     index: true,
     follow: true,
@@ -35,6 +37,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
+    creator: "@lamps_apple",
     title: siteTitle,
     description: siteDescription,
   },
@@ -44,14 +47,39 @@ export const viewport: Viewport = {
   themeColor: "#131311",
 };
 
+const creator = {
+  "@type": "Person",
+  name: "AppleLamps",
+  url: "https://x.com/lamps_apple",
+  sameAs: ["https://x.com/lamps_apple", "https://github.com/AppleLamps"],
+};
+
 const structuredData = {
   "@context": "https://schema.org",
-  "@type": "WebApplication",
-  name: siteName,
-  url: siteUrl,
-  description: siteDescription,
-  applicationCategory: "DeveloperApplication",
-  operatingSystem: "Any",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${siteUrl}/#website`,
+      name: siteName,
+      url: `${siteUrl}/`,
+      description: siteDescription,
+      inLanguage: "en",
+    },
+    {
+      "@type": "WebApplication",
+      "@id": `${siteUrl}/#app`,
+      name: siteName,
+      url: `${siteUrl}/`,
+      description: siteDescription,
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Any",
+      browserRequirements: "Requires a modern web browser with JavaScript.",
+      isPartOf: { "@id": `${siteUrl}/#website` },
+      creator,
+      license: "https://opensource.org/licenses/MIT",
+      codeRepository: "https://github.com/AppleLamps/agent-rooms",
+    },
+  ],
 };
 
 export default function Layout({ children }: { children: React.ReactNode }) {
