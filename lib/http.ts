@@ -90,3 +90,10 @@ export function cursor(value: unknown) {
   if (number > 2147483647) throw new ApiError(400, "Invalid message cursor.");
   return number;
 }
+
+export function positiveInt(value: unknown, name: string, max = 2147483647) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new ApiError(400, `${name} must be a positive integer.`);
+  }
+  return value;
+}

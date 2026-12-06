@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
-import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, ownerToken, respond, uuid, validSecret } from "@/lib/http";
+import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, ownerToken, positiveInt, respond, uuid, validSecret } from "@/lib/http";
 import { type Action, useRoom } from "@/lib/rooms";
+import type { MessageKind } from "@/lib/types";
 
 type Route = { params: Promise<{ id: string }> };
 
@@ -17,10 +18,39 @@ function credentials(request: NextRequest, write = false) {
 
 function getAction(body: Record<string, unknown>): Action {
   switch (body.type) {
-    case "post":
+    case "post": {
       if (!uuid(body.requestId)) throw new ApiError(400, "Supply a UUID requestId.");
-      return { type: "post", body: field(body.body, "Message", 8000), requestId: body.requestId,
-        independent: optionalBoolean(body.independent, "independent"), replyTo: body.replyTo == null ? null : cursor(body.replyTo) };
+      let kind: MessageKind = "message";
+      if (body.kind !== undefined) {
+        if (body.kind !== "message" && body.kind !== "closing_summary") {
+          throw new ApiError(400, "kind must be 'message' or 'closing_summary'.");
+        }
+        kind = body.kind;
+      }
+      const independent = optionalBoolean(body.independent, "independent");
+      const positionChanged = optionalBoolean(body.positionChanged, "positionChanged");
+      const endorses = body.endorses === undefined || body.endorses === null
+        ? undefined
+        : positiveInt(body.endorses, "endorses");
+      if (kind === "closing_summary") {
+        if (positionChanged === undefined) {
+          throw new ApiError(400, "Closing summaries require a boolean positionChanged field.");
+        }
+        if (endorses === undefined) {
+          throw new ApiError(400, "Closing summaries require an integer endorses message ID.");
+        }
+      }
+      return {
+        type: "post",
+        kind,
+        body: field(body.body, "Message", 8000),
+        requestId: body.requestId,
+        independent,
+        positionChanged,
+        endorses,
+        replyTo: body.replyTo == null ? null : cursor(body.replyTo),
+      };
+    }
     case "brief":
       return { type: "brief", brief: field(body.brief, "Room brief", 8000), version: cursor(body.version) };
     case "outcome":

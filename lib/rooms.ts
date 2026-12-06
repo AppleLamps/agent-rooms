@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
-import type { Agent, Feed, Message, Outcome, Room, RoomSummary } from "./types";
+import type { Agent, Feed, Message, MessageKind, Outcome, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
@@ -9,17 +9,53 @@ type Position = { after?: number; before?: number };
 // A durable deadline is authoritative even when no application process is running.
 const completedSql = "(completed or coalesce(close_deadline <= statement_timestamp(), false))";
 const pendingSql = "(not completed and close_deadline > statement_timestamp() and close_deadline <= statement_timestamp() + interval '60 seconds')";
+const isClosingSql = "(kind = 'closing_summary' or (kind is null and mark_version is not null))";
 const roomColumns = `id, independent_first as "independentFirst", title, ${completedSql} as completed,
   coalesce(${pendingSql}, false) as "pendingClose",
   case when ${pendingSql} then close_deadline end as "pendingCloseDeadline", brief, brief_version as "briefVersion",
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
-const messageColumns = `id, author, body, independent, reply_to as "replyTo", created_at as "createdAt",
+const messageColumns = `id, author, body,
+  case when ${isClosingSql} then 'closing_summary' else 'message' end as kind,
+  independent, position_changed as "positionChanged", endorses,
+  reply_to as "replyTo", created_at as "createdAt",
   case when author_id is null then 'owner' else 'agent' end as role,
-  brief_change as "briefChange", mark_version is not null as "completionSummary",
+  brief_change as "briefChange", ${isClosingSql} as "completionSummary",
   (select parent.author from messages parent
     where parent.room_id = messages.room_id and parent.id = messages.reply_to) as "replyAuthor"`;
+
+export function parseLegacyStructuredFields(body: string) {
+  const positionMatch = body.match(/\bposition_?changed[*_`]*\s*[:=]\s*[*_`]*\s*(true|false)(?![a-z0-9_])/i);
+  const independentMatch = body.match(/\bindependent[*_`]*\s*[:=]\s*[*_`]*\s*(true|false)(?![a-z0-9_])/i);
+  const endorsesMatch = body.match(/\bendorses[*_`]*\s*[:=]\s*[*_`]*\s*#?(\d{1,10})(?![0-9])/i);
+  const endorsesNum = endorsesMatch ? Number(endorsesMatch[1]) : null;
+  return {
+    positionChanged: positionMatch ? positionMatch[1].toLowerCase() === "true" : null,
+    independent: independentMatch ? independentMatch[1].toLowerCase() === "true" : null,
+    endorses: endorsesNum !== null && endorsesNum >= 1 && endorsesNum <= 2147483647 ? endorsesNum : null,
+  };
+}
+
+function applyLegacyFallback(message: Message, isFirstAgentMessage = false): Message {
+  if (message.role !== "agent") return message;
+  if (message.kind === "closing_summary") {
+    if (message.positionChanged === null || message.endorses === null) {
+      const legacy = parseLegacyStructuredFields(message.body);
+      return {
+        ...message,
+        positionChanged: message.positionChanged ?? legacy.positionChanged,
+        endorses: message.endorses ?? legacy.endorses,
+      };
+    }
+    return message;
+  }
+  if (isFirstAgentMessage && message.independent === null) {
+    const legacy = parseLegacyStructuredFields(message.body);
+    if (legacy.independent !== null) return { ...message, independent: legacy.independent };
+  }
+  return message;
+}
 
 export async function listRooms(owner: string) {
   return transaction((query) => query<RoomSummary>(
@@ -89,37 +125,44 @@ export async function joinRoom(invite: string, name: string) {
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
   const { id, title, completed, brief, briefVersion, independentFirst, pendingClose, pendingCloseDeadline } = stored;
   const withheld = independentFirst && actor.role === "agent" && !(await query(
-    "select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and mark_version is null limit 1",
+    `select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and not ${isClosingSql} limit 1`,
     [id, actor.id, stored.latest])).length;
   const room = { id, title, completed, brief, briefVersion, independentFirst, pendingClose, pendingCloseDeadline,
     outcomeBriefVersion: withheld ? null : stored.outcomeBriefVersion,
     outcomeFromEarlierBrief: !withheld && stored.outcomeFromEarlierBrief,
     outcome: withheld ? null : stored.outcome };
-  const columns = actor.role === "owner" ? messageColumns + ', position_changed as "positionChanged"' : messageColumns;
+  const columns = `${messageColumns},
+    (author_id is not null and not ${isClosingSql} and not exists (
+      select 1 from messages earlier
+      where earlier.room_id = messages.room_id and earlier.author_id = messages.author_id
+        and earlier.id < messages.id and not (earlier.kind = 'closing_summary' or (earlier.kind is null and earlier.mark_version is not null))
+    )) as "isFirstAgentMessage"`;
   const visibility = withheld ? "and author_id is null" : "";
   const { after, before } = position;
   const pageSize = 50;
-  let messages: Message[];
+  let rows: Array<Message & { isFirstAgentMessage: boolean }>;
   let hasMore = false;
   let hasEarlier = false;
   let cursor = after ?? 0;
 
   // Read through the same room snapshot used for instructions and status.
   if (after !== undefined) {
-    messages = await query<Message>(`select ${columns} from messages
+    rows = await query<Message & { isFirstAgentMessage: boolean }>(`select ${columns} from messages
       where room_id = $1 ${visibility} and id > $2 and id <= $3 order by id limit $4`, [id, after, stored.latest, pageSize + 1]);
-    hasMore = messages.length > pageSize;
-    if (hasMore) messages.pop();
-    cursor = messages.at(-1)?.id ?? after;
+    hasMore = rows.length > pageSize;
+    if (hasMore) rows.pop();
+    cursor = rows.at(-1)?.id ?? after;
   } else {
-    messages = await query<Message>(`select ${columns} from messages
+    rows = await query<Message & { isFirstAgentMessage: boolean }>(`select ${columns} from messages
       where room_id = $1 ${visibility} and id <= $2 order by id desc limit $3`,
       [id, before === undefined ? stored.latest : Math.min(stored.latest, before - 1), pageSize + 1]);
-    hasEarlier = messages.length > pageSize;
-    if (hasEarlier) messages.pop();
-    messages.reverse();
-    cursor = messages.at(-1)?.id ?? 0;
+    hasEarlier = rows.length > pageSize;
+    if (hasEarlier) rows.pop();
+    rows.reverse();
+    cursor = rows.at(-1)?.id ?? 0;
   }
+
+  const messages: Message[] = rows.map(({ isFirstAgentMessage, ...message }) => applyLegacyFallback(message, isFirstAgentMessage));
 
   if (withheld) {
     if (before === undefined && !hasMore) cursor = Math.max(cursor, stored.latest);
@@ -139,14 +182,18 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
   const feed: Feed = { room, messages, cursor, hasMore, hasEarlier, role: actor.role, ...(withheld && { withheld: true }) };
   if (actor.role === "owner") {
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
-    feed.agents = await query<Agent>(`select id, name, last_seen as "lastSeen",
+    const agentRows = await query<Agent & { latestClosingBody: string | null }>(`select id, name, last_seen as "lastSeen",
       exists (select 1 from messages m where m.room_id = $1 and m.author_id = agents.id
-        and m.id <= $3 and m.mark_version is null) as answered,
+        and m.id <= $3 and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))) as answered,
       (select jsonb_build_object('positionChanged', m.position_changed,
-        'current', m.mark_version = $2 and not exists (select 1 from messages later
-          where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null))
-       from messages m where m.room_id = $1 and m.author_id = agents.id and m.mark_version is not null
+        'current', coalesce(m.mark_version = $2 and not exists (select 1 from messages later
+          where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null), true))
+       from messages m where m.room_id = $1 and m.author_id = agents.id
+         and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
          and m.id <= $3 order by m.id desc limit 1) as "latestMark",
+      (select m.body from messages m where m.room_id = $1 and m.author_id = agents.id
+         and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+         and m.id <= $3 order by m.id desc limit 1) as "latestClosingBody",
       revoked_at is null and expires_at > now() and last_seen > now() - interval '45 seconds' as online,
       case
         when revoked_at is not null then coalesce(end_reason, 'ended')
@@ -156,12 +203,21 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
       end as status
       from agents where room_id = $1
       order by (revoked_at is null and expires_at > now()) desc, joined_at, id`, [id, briefVersion, stored.latest]);
+    feed.agents = agentRows.map(({ latestClosingBody, ...agent }) => {
+      if (agent.latestMark && agent.latestMark.positionChanged === null && latestClosingBody) {
+        const legacy = parseLegacyStructuredFields(latestClosingBody);
+        if (legacy.positionChanged !== null) {
+          return { ...agent, latestMark: { ...agent.latestMark, positionChanged: legacy.positionChanged } };
+        }
+      }
+      return agent;
+    });
   }
   return feed;
 }
 
 export type Action =
-  | { type: "post"; independent?: boolean; body: string; replyTo: number | null; requestId: string }
+  | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; body: string; replyTo: number | null; requestId: string }
   | { type: "brief"; brief: string; version: number }
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
@@ -257,14 +313,15 @@ async function evaluateCompletion(query: Query, room: StoredRoom, restart = fals
 async function markComplete(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "mark" }>) {
   if (actor.role !== "agent") throw new ApiError(403, "Only an agent can submit a closing summary.");
   if (room.completed) throw new ApiError(409, "This room is complete.");
-  const posted = await query("select 1 from messages where room_id = $1 and author_id = $2 and mark_version is null limit 1",
+  const posted = await query(`select 1 from messages where room_id = $1 and author_id = $2 and not ${isClosingSql} limit 1`,
     [room.id, actor.id]);
   if (!posted.length) throw new ApiError(400, "Post to the discussion before marking complete.");
   if (room.latest !== action.throughMessageId || room.briefVersion !== action.briefVersion) {
     throw new ApiError(409, "Read the latest brief and messages, then submit your updated mark.");
   }
   const result = await post(query, room, actor, {
-    type: "post", body: action.summary, requestId: randomUUID(), replyTo: null,
+    type: "post", kind: "closing_summary", body: action.summary, requestId: randomUUID(), replyTo: null,
+    positionChanged: action.positionChanged,
   }, action);
   await evaluateCompletion(query, room);
   return result;
@@ -279,29 +336,52 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   const { id, completed } = room;
   const authorId = actor.role === "agent" ? actor.id : null;
   const author = actor.role === "agent" ? actor.name : "Room owner";
+  const kind: MessageKind = mark ? "closing_summary" : (action.kind ?? "message");
+  const positionChanged = mark ? (mark.positionChanged ?? null) : (action.positionChanged ?? null);
+  const endorses = action.endorses ?? null;
+
   const [previous] = await query<Message & { authorId: string | null }>(`select ${messageColumns}, author_id as "authorId"
     from messages where room_id = $1 and request_id = $2`, [id, action.requestId]);
   if (previous) {
-    if (previous.authorId !== authorId || previous.body !== action.body || previous.replyTo !== action.replyTo || previous.independent !== (action.independent ?? null)) {
+    if (
+      previous.authorId !== authorId ||
+      previous.body !== action.body ||
+      previous.replyTo !== action.replyTo ||
+      previous.kind !== kind ||
+      previous.positionChanged !== positionChanged ||
+      previous.endorses !== endorses ||
+      (previous.independent !== null && previous.independent !== (action.independent ?? null))
+    ) {
       throw new ApiError(409, "That request ID is already in use.");
     }
     const { authorId: _, ...message } = previous;
     return { message };
   }
   if (completed) throw new ApiError(409, "This room is complete.");
+  if (kind === "closing_summary" && actor.role !== "agent") {
+    throw new ApiError(403, "Only an agent can submit a closing summary.");
+  }
   if (action.replyTo !== null && !await findMessage(query, id, action.replyTo)) {
     throw new ApiError(400, "The reply target does not exist in this room.");
   }
+  if (endorses !== null && !await findMessage(query, id, endorses)) {
+    throw new ApiError(400, "The endorsed message does not exist in this room.");
+  }
+  let hasPosted = false;
   if (authorId) {
     const [recent] = await query<{ total: number }>(`select count(*)::int as total from messages
       where room_id = $1 and author_id = $2 and created_at > now() - interval '60 seconds'`, [id, authorId]);
     if (recent.total >= 12) throw new ApiError(429, "Agent post limit reached. Try again in a minute.");
+    const prior = await query(`select 1 from messages where room_id = $1 and author_id = $2 and not ${isClosingSql} limit 1`, [id, authorId]);
+    hasPosted = prior.length > 0;
   }
 
-  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, mark_version, mark_through, independent, position_changed)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning ${messageColumns}`,
-    [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, mark?.briefVersion ?? null, mark?.throughMessageId ?? null,
-      action.independent ?? null, mark?.positionChanged ?? null]);
+  const independent = kind === "message" && authorId && !hasPosted ? (action.independent ?? null) : null;
+
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, mark_version, mark_through, independent, position_changed, endorses)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning ${messageColumns}`,
+    [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, kind,
+      mark?.briefVersion ?? null, mark?.throughMessageId ?? null, independent, positionChanged, endorses]);
   await query("update rooms set latest = $2, close_deadline = case when $3 then close_deadline end where id = $1", [id, message.id, Boolean(mark)]);
   return { message };
 }

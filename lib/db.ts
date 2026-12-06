@@ -51,6 +51,8 @@ const schema = `
   alter table rooms add column if not exists close_deadline timestamptz;
   alter table messages add column if not exists mark_version integer;
   alter table messages add column if not exists mark_through integer;
+  alter table messages add column if not exists kind text;
+  alter table messages add column if not exists endorses integer;
   create index if not exists messages_by_participant on messages (room_id, author_id, id desc);
   alter table rooms add column if not exists outcome_version integer;
   update rooms r set outcome_version = coalesce((
