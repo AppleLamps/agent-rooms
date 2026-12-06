@@ -123,6 +123,11 @@ export async function GET(request: NextRequest, context: Route) {
       after: after === null ? undefined : cursor(after),
       before: before === null ? undefined : cursor(before),
     } });
+    if ("briefUnchanged" in result && result.briefUnchanged) {
+      // Agents already hold the brief; leave the long fields out of routine polls.
+      const { brief: _brief, deliverableType: _type, lengthLimit: _limit, styleRules: _rules, ...room } = result.room;
+      return json({ ...result, room });
+    }
     return json(result);
   });
 }

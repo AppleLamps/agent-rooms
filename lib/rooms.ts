@@ -295,6 +295,11 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
       from agents a join rooms r on r.id = a.room_id where a.id = $1`, [actor.id]);
     feed.pollUntil = window.pollUntil;
     feed.postUntil = window.postUntil;
+    if (after !== undefined) {
+      const changed = await query(`select 1 from messages where room_id = $1 and brief_change is not null
+        and id > $2 and id <= $3 limit 1`, [id, after, stored.latest]);
+      if (!changed.length) feed.briefUnchanged = true;
+    }
   }
   if (actor.role === "agent" && !withheld) {
     feed.participants = await query<Participant>(
