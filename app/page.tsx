@@ -9,6 +9,7 @@ import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { BrandMark } from "./brand";
+import { stripLegacyMetadataLines } from "./markdown";
 import { OutcomeCard, resolveOutcome } from "./outcome-card";
 import { LinkedText, RoomMessage } from "./room-message";
 
@@ -856,7 +857,9 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
                   completed={room.completed} loadingHistory={loadingHistory} onJump={jumpToMessage}
                   onReply={() => { setReply(message); composer.current?.focus(); }}
                   onOutcome={(opener) => editOutcome({
-                    body: message.briefChange?.after ?? message.body, unresolved: "", sourceId: message.id,
+                    body: message.briefChange?.after ?? (message.role === "owner" ? message.body : stripLegacyMetadataLines(message.body)),
+                    unresolved: "",
+                    sourceId: message.id,
                   }, opener)} />
               </Fragment>;
             })}

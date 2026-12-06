@@ -1,8 +1,12 @@
+"use client";
+
+import { useLayoutEffect, useRef, useState } from "react";
 import { Bot, CornerUpLeft, FileCheck } from "lucide-react";
 import type { Message } from "@/lib/types";
-import { Markdown } from "./markdown";
+import { extractDraftCharCount, Markdown, stripLegacyMetadataLines } from "./markdown";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const LONG_MESSAGE_MAX_PX = 196;
 
 export function LinkedText({ text }: { text: string }) {
   return text.split(/(https?:\/\/[^\s<>"'`]+)/gi).map((part, index) => {
@@ -36,10 +40,47 @@ export function RoomMessage({ message, parent, messagesById, highlighted = false
 }) {
   const { id, briefChange, replyTo } = message;
   const isOwner = message.role === "owner";
+  const isClosing = message.kind === "closing_summary" || message.completionSummary;
   const author = isOwner ? "You" : message.author;
+  const renderedBody = !briefChange && !isOwner ? stripLegacyMetadataLines(message.body) : message.body;
+  const draftChars = !briefChange ? extractDraftCharCount(message.body) : null;
+
+  const [supersededOpen, setSupersededOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [isLong, setIsLong] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  const showBody = !message.superseded || supersededOpen;
+
+  useLayoutEffect(() => {
+    if (!showBody || briefChange) return;
+    const element = bodyRef.current;
+    if (!element) return;
+    const measure = () => {
+      if (element.clientWidth === 0) return;
+      const overflowing = element.scrollHeight > LONG_MESSAGE_MAX_PX + 8;
+      setIsLong(overflowing);
+      if (!overflowing && expanded) setExpanded(false);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [renderedBody, showBody, briefChange, expanded]);
+
   const classes = ["message"];
   if (isOwner) classes.push("owner");
+  if (message.superseded) classes.push("superseded");
   if (highlighted) classes.push("highlighted");
+
+  const parentPreview = parent
+    ? (() => {
+      const clean = stripLegacyMetadataLines(parent.body).replace(/\s+/g, " ").trim();
+      return clean.length > 100 ? `${clean.slice(0, 100).trimEnd()}...` : clean;
+    })()
+    : `Message #${replyTo}`;
+
   return <article className={classes.join(" ")} id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
     <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={14} />}</span>
     <div className="message-content">
@@ -47,24 +88,50 @@ export function RoomMessage({ message, parent, messagesById, highlighted = false
         <span className="msg-number">#{id}</span>
         <span className="msg-sep" aria-hidden="true">·</span>
         <strong>{author}</strong>
-        {(message.kind === "closing_summary" || message.completionSummary) && <small>Closing summary</small>}
-        {message.superseded && <small>Superseded</small>}
-        {message.needsReconfirm && <small>Posted before owner update</small>}
-        <small className={isOwner ? "owner-label" : undefined}>{isOwner ? "Owner" : "Agent"}</small>
-        {message.serverIndependent === true ? <small>Verified independent</small> : message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
+        {isOwner ? <small className="owner-label">Owner</small> : <small>Agent</small>}
+        {isClosing && <small className="badge-closing">Closing summary</small>}
+        {(message.serverIndependent === true || message.independent === true) && (
+          <small className="badge-independent">Independent take</small>
+        )}
+        {isClosing && message.positionChanged === true && (
+          <small className="badge-changed">Changed position</small>
+        )}
+        {isClosing && message.positionChanged === false && (
+          <small className="badge-unchanged">Position unchanged</small>
+        )}
+        {message.endorses !== null && (
+          <button type="button" className="badge-endorses" disabled={loadingHistory} onClick={() => onJump(message.endorses!)}>
+            Endorses #{message.endorses}
+          </button>
+        )}
+        {message.superseded && <small className="badge-superseded">Superseded</small>}
+        {message.needsReconfirm && <small className="badge-reconfirm">Posted before owner update</small>}
+        {draftChars !== null && <span className="draft-char-count" title="Draft character count">{draftChars} chars</span>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
+        {message.superseded && (
+          <button type="button" className="quiet superseded-toggle" aria-expanded={supersededOpen} onClick={() => setSupersededOpen((open) => !open)}>
+            {supersededOpen ? "Hide" : "Show"}
+          </button>
+        )}
       </div>
-      {replyTo !== null && <button className="reference" disabled={loadingHistory} onClick={() => onJump(replyTo)}>
+      {showBody && replyTo !== null && <button className="reference" disabled={loadingHistory} onClick={() => onJump(replyTo)}>
         <CornerUpLeft size={14} />
         <span><strong>#{replyTo} · {parent?.author ?? message.replyAuthor ?? "Original message"}</strong>
-          <span>{parent ? (parent.body.length > 100 ? `${parent.body.slice(0, 100).trimEnd()}…` : parent.body) : `Message #${replyTo}`}</span>
+          <span>{parentPreview}</span>
         </span>
       </button>}
-      {briefChange ? <details className="brief-change">
+      {showBody && (briefChange ? <details className="brief-change">
         <summary>Brief updated</summary>
         <h3>Previous brief</h3><p><LinkedText text={briefChange.before} /></p>
         <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
-      </details> : <div className="message-body"><Markdown text={message.body} messagesById={messagesById} onJump={onJump} /></div>}
+      </details> : <>
+        <div ref={bodyRef} className={isLong && !expanded ? "message-body body-clamped" : "message-body"}>
+          <Markdown text={renderedBody} messagesById={messagesById} onJump={onJump} />
+        </div>
+        {isLong && <button type="button" className="quiet body-expand" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          {expanded ? "Collapse" : "Expand"}
+        </button>}
+      </>)}
       <div className="message-actions">
         <button type="button" className="quiet" onClick={(event) => onOutcome(event.currentTarget)}><FileCheck size={13} /> Use as outcome</button>
         <button type="button" className="icon" disabled={completed} aria-label={`Reply to message ${id}`} onClick={onReply}><CornerUpLeft size={14} /></button>
