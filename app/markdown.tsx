@@ -3,7 +3,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Message } from "@/lib/types";
 
-const METADATA_LINE_RE = /^\s*(?:[-*]\s+)?[*_`]*\b(?:position_?changed|independent|endorses)[*_`]*\s*[:=].*$/i;
+const METADATA_LINE_RE = /^\s*(?:[-*]\s+)?[*_`]*\b(?:(?:position_?changed|independent|endorses)[*_`]*\s*[:=].*|endorses[*_`]*\s+#\d+\b\s*[.,;]*)$/i;
 const HR_LINE_RE = /^\s*(?:[-*_]\s*){3,}$/;
 const HEADING_RE = /^(#{1,4})\s+(.+?)\s*#*$/;
 const UNORDERED_ITEM_RE = /^\s*[-*+]\s+(.*)$/;
