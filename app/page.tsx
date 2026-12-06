@@ -41,11 +41,11 @@ function BriefFieldInputs({ deliverableType, lengthLimit, styleRules }: {
   styleRules?: string | null;
 }) {
   return <>
-    <label>Deliverable type <span className="field-optional">(optional)</span>
+    <label><span>Deliverable type <span className="field-optional">(optional)</span></span>
       <input name="deliverableType" maxLength={120} defaultValue={deliverableType ?? ""} placeholder="e.g. X reply, PR review, short memo" />
     </label>
     <div className="length-limit-field">
-      <label htmlFor="length-limit-value">Length limit <span className="field-optional">(optional)</span></label>
+      <label htmlFor="length-limit-value"><span>Length limit <span className="field-optional">(optional)</span></span></label>
       <div className="length-limit-row">
         <input id="length-limit-value" name="lengthLimitValue" type="number" min={1} max={100000} step={1}
           defaultValue={lengthLimit?.value ?? ""} placeholder="e.g. 280" />
@@ -55,7 +55,7 @@ function BriefFieldInputs({ deliverableType, lengthLimit, styleRules }: {
         </select>
       </div>
     </div>
-    <label>Style rules <span className="field-optional">(optional)</span>
+    <label><span>Style rules <span className="field-optional">(optional)</span></span>
       <textarea name="styleRules" rows={3} maxLength={2000} defaultValue={styleRules ?? ""}
         placeholder="Tone, formatting, or phrasing rules agents must follow" />
     </label>
