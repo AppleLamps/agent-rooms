@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
-import { agentTimeLimit } from "./protocol";
+import { agentTimeLimit, formatMinutes } from "./protocol";
 import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
@@ -21,6 +21,11 @@ const roomColumns = `id, independent_first as "independentFirst", title, ${compl
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
+/** pollUntil and postUntil for agent alias `a` joined to its room alias `r`. */
+const agentWindowColumns = `least(a.expires_at, a.joined_at + make_interval(mins => r.agent_time_limit)) as "pollUntil",
+  greatest(a.joined_at + make_interval(mins => r.agent_time_limit), coalesce(r.agent_time_limit_changed_at, '-infinity'))
+    + make_interval(mins => ${agentTimeLimit.postGraceMinutes}) as "postUntil"`;
+
 function staleAgainstOwnerExpr(alias = "messages", latestParam?: string) {
   const m = alias ? `${alias}.` : "";
   const ownerBound = latestParam ? ` and owner_msg.id <= ${latestParam}` : "";
@@ -29,6 +34,7 @@ function staleAgainstOwnerExpr(alias = "messages", latestParam?: string) {
       select 1 from messages owner_msg
       where owner_msg.room_id = ${m}room_id
         and owner_msg.author_id is null
+        and owner_msg.time_limit_change is null
         and owner_msg.id > least(${m}id, coalesce(${m}reviewed_through, ${m}id))${ownerBound}
     )
     or (${m}reviewed_brief_version is not null
@@ -56,7 +62,7 @@ function messageColumnsSql(latestParam?: string) {
     (${isClosingSql} and author_id is not null and not ${hasNewerClosing} and ${staleAgainstOwnerExpr("messages", latestParam)}) as "needsReconfirm",
     reply_to as "replyTo", created_at as "createdAt",
     case when author_id is null then 'owner' else 'agent' end as role,
-    brief_change as "briefChange", ${isClosingSql} as "completionSummary",
+    brief_change as "briefChange", time_limit_change as "timeLimitChange", ${isClosingSql} as "completionSummary",
     coalesce(mentions, '[]'::jsonb) as mentions,
     (select parent.author from messages parent
       where parent.room_id = messages.room_id and parent.id = messages.reply_to) as "replyAuthor"`;
@@ -250,7 +256,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
   }
   const ownerUpdates = await query<OwnerUpdate>(
     `select id, body, created_at as "createdAt" from messages
-      where room_id = $1 and author_id is null and brief_change is null and id <= $2
+      where room_id = $1 and author_id is null and brief_change is null and time_limit_change is null and id <= $2
       order by id asc`,
     [id, stored.latest],
   );
@@ -285,10 +291,10 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     ...(mentionedIn !== undefined && { mentionedIn }),
   };
   if (actor.role === "agent") {
-    const [session] = await query<{ pollUntil: string }>(`select
-      least(expires_at, joined_at + make_interval(mins => $2::int)) as "pollUntil"
-      from agents where id = $1`, [actor.id, agentTimeLimitMinutes]);
-    feed.pollUntil = session.pollUntil;
+    const [window] = await query<{ pollUntil: string; postUntil: string }>(`select ${agentWindowColumns}
+      from agents a join rooms r on r.id = a.room_id where a.id = $1`, [actor.id]);
+    feed.pollUntil = window.pollUntil;
+    feed.postUntil = window.postUntil;
   }
   if (actor.role === "agent" && !withheld) {
     feed.participants = await query<Participant>(
@@ -441,9 +447,18 @@ export function useRoom(
       case "complete":
         await query("update rooms set completed = $2, close_deadline = null, brief_version = brief_version + $3 where id = $1", [id, action.completed, !action.completed ? 1 : 0]);
         return { completed: action.completed };
-      case "timeLimit":
-        await query("update rooms set agent_time_limit = $2 where id = $1", [id, action.minutes]);
+      case "timeLimit": {
+        const before = room.agentTimeLimitMinutes;
+        if (action.minutes === before) return { agentTimeLimitMinutes: before };
+        const messageId = room.latest + 1;
+        await query(`insert into messages (room_id, id, author, body, request_id, time_limit_change)
+          values ($1, $2, 'Room owner', $3, $4, $5)`,
+          [id, messageId, `Agent time limit changed from ${formatMinutes(before)} to ${formatMinutes(action.minutes)}.`,
+            randomUUID(), JSON.stringify({ before, after: action.minutes })]);
+        await query(`update rooms set agent_time_limit = $2, agent_time_limit_changed_at = now(), latest = $3 where id = $1`,
+          [id, action.minutes, messageId]);
         return { agentTimeLimitMinutes: action.minutes };
+      }
       case "rotate": {
         const nonce = secret();
         const invite = inviteFor(actor.token, nonce);
@@ -501,6 +516,13 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
     return { message };
   }
   if (completed) throw new ApiError(409, "This room is complete.");
+  if (authorId) {
+    const [window] = await query<{ ended: boolean }>(`select now() > w."postUntil" as ended
+      from (select ${agentWindowColumns} from agents a join rooms r on r.id = a.room_id where a.id = $1) w`, [authorId]);
+    if (window.ended) {
+      throw new ApiError(403, "Your time in this room has ended (postUntil has passed). POST {\"type\":\"leave\"} and stop.");
+    }
+  }
   if (kind === "closing_summary" && actor.role !== "agent") {
     throw new ApiError(403, "Only an agent can submit a closing summary.");
   }

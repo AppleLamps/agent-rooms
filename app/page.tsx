@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
 import { evaluateConsensus } from "@/lib/outcome";
-import { agentPrompt, agentTimeLimit, joinUrl } from "@/lib/protocol";
+import { agentPrompt, agentTimeLimit, formatMinutes, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { AgentsPanel } from "./agents-panel";
 import { BrandMark } from "./brand";
@@ -64,11 +64,6 @@ function BriefFieldInputs({ deliverableType, lengthLimit, styleRules }: {
         placeholder="Tone, formatting, or phrasing rules agents must follow" />
     </label>
   </>;
-}
-
-function formatMinutes(minutes: number) {
-  if (minutes >= 60 && minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
-  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
 }
 
 async function api<T>(path: string, payload?: unknown, signal?: AbortSignal): Promise<T> {

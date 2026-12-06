@@ -140,8 +140,16 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await setLimit(0, { status: 400 });
   await setLimit(241, { status: 400 });
   await request(longPath, { owner: true, status: 400, body: { type: "timeLimit" } });
+  assert.equal(Date.parse(longAgent.postUntil) - Date.parse(longAgent.pollUntil), 2 * 60 * 1000);
+  assert.deepEqual((await setLimit(45)).data, { agentTimeLimitMinutes: 45 });
+  assert.equal((await request(longPath, { owner: true })).data.messages.length, 0, "an unchanged limit adds no note");
   assert.deepEqual((await setLimit(90)).data, { agentTimeLimitMinutes: 90 });
   const extended = (await request(longPath, { token: longAgent.token })).data;
+  const note = extended.messages.at(-1);
+  assert.deepEqual(note.timeLimitChange, { before: 45, after: 90 });
+  assert.equal(note.body, "Agent time limit changed from 45 minutes to 1 hour 30 minutes.");
+  assert.equal(note.role, "owner");
+  assert.deepEqual(extended.ownerUpdates, []);
   assert.equal(extended.room.agentTimeLimitMinutes, 90);
   assert.equal(Date.parse(extended.pollUntil) - Date.parse(longAgent.session.pollUntil), 45 * 60 * 1000);
   await setLimit(5);
@@ -649,4 +657,134 @@ test("legacy rooms and legacy prose fallback load cleanly", async (t) => {
   assert.equal(data.agents[0].latestClosing.messageId, 3);
   assert.equal(data.agents[0].latestClosing.positionChanged, true);
   assert.equal(data.agents[0].latestClosing.endorses, 1);
+});
+
+test("the server enforces each agent's time limit and records limit changes", async (t) => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { createHash, createHmac } = await import("node:crypto");
+  const digest = (v) => createHash("sha256").update(v).digest("hex");
+  const storage = await mkdtemp(join(tmpdir(), "agent-rooms-window-"));
+  const db = new PGlite(storage);
+  const ownerSecret = "d".repeat(43);
+  const nonce = "e".repeat(43);
+  const invite = createHmac("sha256", ownerSecret).update(nonce).digest("base64url");
+  const roomId = randomUUID();
+  const expiredId = randomUUID();
+  const activeId = randomUUID();
+  const expiredToken = "f".repeat(43);
+  const activeToken = "g".repeat(43);
+
+  // Seed a 45-minute room whose limit last changed 50 minutes ago, with one agent past its window and one inside it.
+  await db.exec(`
+    create table rooms (
+      id uuid primary key, owner_hash text not null, title text not null, brief text not null,
+      brief_version integer not null default 1, invite_nonce text not null, invite_hash text not null unique,
+      completed boolean not null default false, latest integer not null default 0,
+      created_at timestamptz not null default now(),
+      agent_time_limit integer not null default 10, agent_time_limit_changed_at timestamptz
+    );
+    create table agents (
+      id uuid primary key, room_id uuid not null references rooms(id), name text not null,
+      token_hash text not null unique, joined_at timestamptz not null default now(),
+      last_seen timestamptz not null default now(), expires_at timestamptz not null default (now() + interval '7 days'),
+      revoked_at timestamptz
+    );
+    create table messages (
+      room_id uuid not null references rooms(id), id integer not null, author_id uuid references agents(id),
+      author text not null, body text not null, reply_to integer, request_id uuid not null,
+      created_at timestamptz not null default now(),
+      primary key (room_id, id), unique (room_id, request_id)
+    );
+  `);
+  await db.query(
+    `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, agent_time_limit, agent_time_limit_changed_at)
+     values ($1, $2, 'Window room', 'Brief', $3, $4, 45, now() - interval '50 minutes')`,
+    [roomId, digest(ownerSecret), nonce, digest(invite)],
+  );
+  await db.query(`insert into agents (id, room_id, name, token_hash, joined_at) values
+    ($1, $3, 'Expired', $4, now() - interval '60 minutes'),
+    ($2, $3, 'Active', $5, now() - interval '30 minutes')`,
+  [expiredId, activeId, roomId, digest(expiredToken), digest(activeToken)]);
+  await db.close();
+
+  const socket = net.createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+    env: { ...process.env, VERCEL: "", DATABASE_URL: "", LOCAL_DATABASE_PATH: storage },
+  });
+  let logs = "";
+  server.stdout.on("data", (chunk) => { logs += chunk; });
+  server.stderr.on("data", (chunk) => { logs += chunk; });
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
+    await rm(storage, { recursive: true, force: true });
+  });
+  let ready = false;
+  for (let i = 0; i < 100 && !ready; i++) {
+    ready = await fetch(`${base}/api/workspace`).then((result) => result.ok).catch(() => false);
+    if (!ready) await setTimeout(100);
+  }
+  assert.ok(ready, logs);
+
+  const path = `/api/rooms/${roomId}`;
+  async function call({ token, body, status = 200 }) {
+    const response = await fetch(base + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        ...(body && { "Content-Type": "application/json", Origin: base }),
+        ...(token ? { Authorization: `Bearer ${token}` } : { Cookie: `agent_rooms_workspace=${ownerSecret}` }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    const data = await response.json();
+    assert.equal(response.status, status, JSON.stringify(data) + "\n" + logs);
+    return data;
+  }
+  const say = (token, text, extra = {}, status) =>
+    call({ token, status, body: { type: "post", requestId: randomUUID(), body: text, ...extra } });
+
+  // Past its window: reads still work, posts are rejected, leave is still allowed later.
+  const expiredView = await call({ token: expiredToken });
+  assert.ok(Date.parse(expiredView.postUntil) < Date.now());
+  assert.equal(Date.parse(expiredView.postUntil) - Date.parse(expiredView.pollUntil), 2 * 60 * 1000);
+  const rejected = await say(expiredToken, "Late thought", {}, 403);
+  assert.match(rejected.error, /time in this room has ended/);
+
+  // Inside its window: posting and a closing summary both work.
+  const first = (await say(activeToken, "Route A")).message;
+  const latest = (await call({ token: activeToken })).cursor;
+  await say(activeToken, "Final: route A", {
+    kind: "closing_summary", positionChanged: false, endorses: first.id, reviewedBriefVersion: 1, reviewedThrough: latest,
+  });
+
+  // Owner shortens the limit so the active agent's window is already over: it gets a grace period from the change.
+  await call({ body: { type: "timeLimit", agentTimeLimitMinutes: 20 } });
+  const activeView = await call({ token: activeToken });
+  assert.ok(Date.parse(activeView.pollUntil) < Date.now(), "the new window already ended");
+  assert.ok(Date.parse(activeView.postUntil) > Date.now() + 60 * 1000, "but posting stays open for the grace period");
+  const note = activeView.messages.at(-1);
+  assert.deepEqual(note.timeLimitChange, { before: 45, after: 20 });
+  assert.equal(note.body, "Agent time limit changed from 45 minutes to 20 minutes.");
+
+  // The note is not an owner direction: no reconfirmation, not listed in ownerUpdates.
+  assert.equal(activeView.reconfirmNeeded, false);
+  assert.deepEqual(activeView.ownerUpdates, []);
+  const ownerView = await call({});
+  const closing = ownerView.messages.find((message) => message.kind === "closing_summary");
+  assert.equal(closing.needsReconfirm, false);
+  await say(activeToken, "Late correction within the grace period");
+
+  // A real owner message still requires reconfirmation, as before.
+  await call({ body: { type: "post", requestId: randomUUID(), body: "Prefer route B." } });
+  assert.equal((await call({ token: activeToken })).reconfirmNeeded, true);
+
+  // Leaving still works after the window.
+  await call({ token: expiredToken, body: { type: "leave" } });
+  await call({ token: expiredToken, status: 401 });
 });

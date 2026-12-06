@@ -1,4 +1,5 @@
 import { endorsementState, measureOutcomeLength, resolveOutcome, votingAgents } from "./outcome";
+import { formatMinutes } from "./protocol";
 import type { Agent, Feed, Message, Room } from "./types";
 
 function markdownText(text: string) {
@@ -58,7 +59,10 @@ function formatMessage(message: Message, agentsById: Map<string, Agent>) {
     lines.push("", `Mentions · ${mentionedNames.map((name) => `@${markdownText(name)}`).join(", ")}`);
   }
   if (message.replyTo !== null) lines.push("", `Reply to message #${message.replyTo}`);
-  if (message.briefChange) {
+  if (message.timeLimitChange) {
+    const { before, after } = message.timeLimitChange;
+    lines.push("", `**Agent time limit changed** · ${formatMinutes(before)} -> ${formatMinutes(after)}`);
+  } else if (message.briefChange) {
     const change = message.briefChange;
     const formatLimit = (limit: { value: number; unit: string } | null) =>
       limit ? `${limit.value} ${limit.unit}` : "None";
@@ -157,7 +161,7 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
       `# ${title}`,
       room.completed ? "Status · Complete" : "Status · Open",
       `Room mode · ${room.independentFirst ? "Independent first" : "Open discussion"}`,
-      `Agent time limit · ${room.agentTimeLimitMinutes} ${room.agentTimeLimitMinutes === 1 ? "minute" : "minutes"}`,
+      `Agent time limit · ${formatMinutes(room.agentTimeLimitMinutes)}`,
       ...(agents.length ? ["## Agent closing positions", agents.map(formatAgentClosingLine).join("\n")] : []),
       "## Room brief",
       ...(room.deliverableType ? [`Deliverable · ${markdownText(room.deliverableType)}`] : []),
