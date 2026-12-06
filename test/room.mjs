@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
+import { evaluateConsensus, resolveOutcome } from "../lib/outcome.ts";
 
 test("private room lifecycle through the production HTTP API", async (t) => {
   const socket = net.createServer().listen(0, "127.0.0.1");
@@ -170,8 +171,17 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.deepEqual(revised.room.lengthLimit, { value: 280, unit: "characters" });
   assert.equal(revised.room.styleRules, "Use plain sentences and no jargon.");
   assert.equal(revised.messages.length, 1);
-  assert.deepEqual(revised.messages[0].briefChange, { before: create.brief, after: brief.brief, version: 2 });
+  assert.deepEqual(revised.messages[0].briefChange, {
+    before: create.brief,
+    after: brief.brief,
+    version: 2,
+    deliverableType: { before: null, after: "Incident summary" },
+    lengthLimit: { before: null, after: { value: 280, unit: "characters" } },
+    styleRules: { before: null, after: "Use plain sentences and no jargon." },
+  });
   assert.equal(revised.messages[0].role, "owner");
+  assert.ok(Array.isArray(revised.participants));
+  assert.ok(revised.participants.some((p) => p.id === claude.session.id && p.name === "Claude-review" && p.active === true));
 
   const other = (await request(workspace, {
     owner: true,
@@ -320,16 +330,95 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(pollA.messages.find((m) => m.id === closingA1.id).needsReconfirm, false);
   assert.equal(pollA.messages.find((m) => m.id === closingA1.id).superseded, true);
 
-  // A posts fresh closing summary after owner constraint -> clears reconfirmNeeded and supersedes closingA2
+  // Mid-draft race: closing posted AFTER ownerConstraint but carrying stale reviewedThrough is still flagged needsReconfirm
+  const staleRaceClosing = (await request(collabPath, {
+    token: agentA.token,
+    body: {
+      type: "post",
+      kind: "closing_summary",
+      body: "Drafted before seeing owner constraint",
+      positionChanged: true,
+      endorses: msgB.id,
+      reviewedBriefVersion: 1,
+      reviewedThrough: closingA2.id,
+      requestId: randomUUID(),
+    },
+  })).data.message;
+  assert.equal(staleRaceClosing.reviewedBriefVersion, 1);
+  assert.equal(staleRaceClosing.reviewedThrough, closingA2.id);
+  assert.equal(staleRaceClosing.needsReconfirm, true);
+  assert.equal((await request(collabPath + "?after=0", { token: agentA.token })).data.reconfirmNeeded, true);
+
+  // A posts fresh closing summary after reviewing ownerConstraint -> clears reconfirmNeeded and supersedes earlier closings
   const closingA3 = (await request(collabPath, {
     token: agentA.token,
-    body: { type: "post", kind: "closing_summary", body: "Reconfirmed under 120 chars", positionChanged: true, endorses: msgB.id, requestId: randomUUID() },
+    body: {
+      type: "post",
+      kind: "closing_summary",
+      body: "Reconfirmed under 120 chars",
+      positionChanged: true,
+      endorses: msgB.id,
+      reviewedBriefVersion: 1,
+      reviewedThrough: ownerConstraint.id,
+      requestId: randomUUID(),
+    },
   })).data.message;
   const pollAAfter = (await request(collabPath, { token: agentA.token })).data;
   assert.equal(pollAAfter.reconfirmNeeded, false);
   assert.equal(pollAAfter.messages.find((m) => m.id === closingA2.id).superseded, true);
+  assert.equal(pollAAfter.messages.find((m) => m.id === staleRaceClosing.id).superseded, true);
   assert.equal(pollAAfter.messages.find((m) => m.id === closingA2.id).needsReconfirm, false);
   assert.equal(pollAAfter.messages.find((m) => m.id === closingA3.id).needsReconfirm, false);
+
+  // Editing only lengthLimit (same brief text) records structured field diff and invalidates closingA3
+  await request(collabPath, {
+    owner: true,
+    body: {
+      type: "brief",
+      version: 1,
+      brief: create.brief,
+      lengthLimit: { value: 100, unit: "characters" },
+    },
+  });
+  const afterLimitEdit = (await request(collabPath, { token: agentA.token })).data;
+  assert.equal(afterLimitEdit.room.briefVersion, 2);
+  assert.equal(afterLimitEdit.reconfirmNeeded, true);
+  const limitChangeMsg = afterLimitEdit.messages.at(-1);
+  assert.equal(limitChangeMsg.briefChange.before, create.brief);
+  assert.equal(limitChangeMsg.briefChange.after, create.brief);
+  assert.deepEqual(limitChangeMsg.briefChange.lengthLimit, {
+    before: { value: 140, unit: "characters" },
+    after: { value: 100, unit: "characters" },
+  });
+  assert.equal(limitChangeMsg.briefChange.deliverableType, undefined);
+  assert.equal(limitChangeMsg.briefChange.styleRules, undefined);
+
+  // Two-agent disagreement + leave walkthrough: recorded dissent stays in consensus when one or both agents leave
+  const dissentRoom = (await request(workspace, { owner: true, status: 201,
+    body: { title: "Dissent room", brief: "Pick one option." } })).data.room;
+  const dissentPath = "/api/rooms/" + dissentRoom.id;
+  const dissentInvite = (await request(dissentPath, { owner: true })).data.invite;
+  const dA = await enroll("DissentA", dissentInvite);
+  const dB = await enroll("DissentB", dissentInvite);
+  const dMsgA = (await request(dissentPath, { token: dA.token, body: { type: "post", body: "Option A", requestId: randomUUID() } })).data.message;
+  const dMsgB = (await request(dissentPath, { token: dB.token, body: { type: "post", body: "Option B", requestId: randomUUID() } })).data.message;
+  await request(dissentPath, { token: dA.token, body: { type: "post", kind: "closing_summary", body: "Pick A", positionChanged: false, endorses: dMsgA.id, requestId: randomUUID() } });
+  await request(dissentPath, { token: dB.token, body: { type: "post", kind: "closing_summary", body: "Pick B", positionChanged: false, endorses: dMsgB.id, requestId: randomUUID() } });
+
+  const checkDissent = async () => {
+    const ownerView = (await request(dissentPath, { owner: true })).data;
+    const byId = new Map(ownerView.messages.map((m) => [m.id, m]));
+    const consensus = evaluateConsensus(ownerView.agents);
+    assert.equal(consensus.voters.length, 2);
+    assert.equal(consensus.unanimous, false);
+    assert.deepEqual(consensus.distinctTargets.sort((a, b) => a - b), [dMsgA.id, dMsgB.id]);
+    assert.equal(resolveOutcome(ownerView.room, ownerView.agents, byId), null);
+  };
+  await checkDissent();
+  await request(dissentPath, { token: dB.token, body: { type: "leave" } });
+  await checkDissent();
+  await request(dissentPath, { token: dA.token, body: { type: "leave" } });
+  await checkDissent();
 
   // Room is still open (agents never auto-close it) until owner completes it
   assert.equal((await request(collabPath, { owner: true })).data.room.completed, false);
@@ -349,6 +438,7 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   })).data.message;
   const firstAgent = await enroll("First", hiddenInvite);
   assert.equal(firstAgent.withheld, true);
+  assert.equal(firstAgent.participants, undefined);
   assert.equal(firstAgent.protocol.startsWith(claude.protocol), true);
   assert.equal(claude.room.independentFirst, false);
   assert.equal(claude.withheld, undefined);
@@ -356,6 +446,9 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(firstPosition.independent, true);
   assert.equal(firstPosition.serverIndependent, true);
   assert.equal(firstPosition.selfReportedIndependent, null);
+  const unlockedFirst = await snapshotFor(firstAgent.token);
+  assert.ok(Array.isArray(unlockedFirst.participants));
+  assert.equal(unlockedFirst.participants.some((p) => p.name === "First"), true);
   const instruction = await postAt(null, "Consider both routes", { replyTo: firstPosition.id });
   await request(hiddenPath, { owner: true, body: { type: "outcome", sourceId: firstPosition.id, body: "Use route A" } });
   // Fill an entire page with hidden answers. The older owner instruction must still be visible.
