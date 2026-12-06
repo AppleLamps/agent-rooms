@@ -478,6 +478,8 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const [outcomeDraft, setOutcomeDraft] = useState<(Outcome & { opener: HTMLElement }) | null>(null);
   const historyRequest = useRef<AbortController | null>(null);
   const jumpTarget = useRef<number | null>(null);
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showClosings, setShowClosings] = useState(false);
   const [exporting, setExporting] = useState(false);
   const exportRequest = useRef<AbortController | null>(null);
@@ -488,6 +490,15 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const retry = useRef<{ body: string; replyTo: number | null; requestId: string }>(null);
   const follow = useRef(true);
   const previousHeight = useRef(0);
+
+  function triggerHighlight(messageId: number) {
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    setHighlightedId(messageId);
+    highlightTimer.current = setTimeout(() => {
+      setHighlightedId((current) => (current === messageId ? null : current));
+      highlightTimer.current = null;
+    }, 1500);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -526,8 +537,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     const element = pane.current;
     if (!element) return;
     if (jumpTarget.current !== null && focusMessage(element, jumpTarget.current)) {
+      const target = jumpTarget.current;
       jumpTarget.current = null;
       previousHeight.current = 0;
+      triggerHighlight(target);
       return;
     }
     if (previousHeight.current) {
@@ -616,7 +629,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   }
 
   function jumpToMessage(id: number) {
-    if (pane.current && focusMessage(pane.current, id)) return;
+    if (pane.current && focusMessage(pane.current, id)) {
+      triggerHighlight(id);
+      return;
+    }
     const existing = messages.find((message) => message.id === id);
     if (existing) {
       if (existing.kind === "closing_summary" || existing.completionSummary) {
@@ -631,6 +647,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   useEffect(() => () => {
     exportRequest.current?.abort();
     historyRequest.current?.abort();
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
   }, []);
 
   async function downloadTranscript() {
@@ -835,6 +852,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
                 {(!previous || messageDate.format(new Date(previous.createdAt)) !== day) &&
                   <p className="date-divider">{day}</p>}
                 <RoomMessage message={message} parent={message.replyTo !== null ? byId.get(message.replyTo) : undefined}
+                  messagesById={byId} highlighted={highlightedId === message.id}
                   completed={room.completed} loadingHistory={loadingHistory} onJump={jumpToMessage}
                   onReply={() => { setReply(message); composer.current?.focus(); }}
                   onOutcome={(opener) => editOutcome({

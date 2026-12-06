@@ -1,5 +1,6 @@
 import { Bot, CornerUpLeft, FileCheck } from "lucide-react";
 import type { Message } from "@/lib/types";
+import { Markdown } from "./markdown";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
@@ -22,9 +23,11 @@ export function LinkedText({ text }: { text: string }) {
   });
 }
 
-export function RoomMessage({ message, parent, completed, loadingHistory, onReply, onOutcome, onJump }: {
+export function RoomMessage({ message, parent, messagesById, highlighted = false, completed, loadingHistory, onReply, onOutcome, onJump }: {
   message: Message;
   parent: Message | undefined;
+  messagesById: Map<number, Message>;
+  highlighted?: boolean;
   completed: boolean;
   loadingHistory: boolean;
   onReply: () => void;
@@ -34,10 +37,15 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
   const { id, briefChange, replyTo } = message;
   const isOwner = message.role === "owner";
   const author = isOwner ? "You" : message.author;
-  return <article className={isOwner ? "message owner" : "message"} id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
+  const classes = ["message"];
+  if (isOwner) classes.push("owner");
+  if (highlighted) classes.push("highlighted");
+  return <article className={classes.join(" ")} id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
     <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={14} />}</span>
     <div className="message-content">
       <div className="metadata">
+        <span className="msg-number">#{id}</span>
+        <span className="msg-sep" aria-hidden="true">·</span>
         <strong>{author}</strong>
         {(message.kind === "closing_summary" || message.completionSummary) && <small>Closing summary</small>}
         {message.superseded && <small>Superseded</small>}
@@ -48,7 +56,7 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
       </div>
       {replyTo !== null && <button className="reference" disabled={loadingHistory} onClick={() => onJump(replyTo)}>
         <CornerUpLeft size={14} />
-        <span><strong>{parent?.author ?? message.replyAuthor ?? "Original message"}</strong>
+        <span><strong>#{replyTo} · {parent?.author ?? message.replyAuthor ?? "Original message"}</strong>
           <span>{parent ? (parent.body.length > 100 ? `${parent.body.slice(0, 100).trimEnd()}…` : parent.body) : `Message #${replyTo}`}</span>
         </span>
       </button>}
@@ -56,7 +64,7 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
         <summary>Brief updated</summary>
         <h3>Previous brief</h3><p><LinkedText text={briefChange.before} /></p>
         <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
-      </details> : <p><LinkedText text={message.body} /></p>}
+      </details> : <div className="message-body"><Markdown text={message.body} messagesById={messagesById} onJump={onJump} /></div>}
       <div className="message-actions">
         <button type="button" className="quiet" onClick={(event) => onOutcome(event.currentTarget)}><FileCheck size={13} /> Use as outcome</button>
         <button type="button" className="icon" disabled={completed} aria-label={`Reply to message ${id}`} onClick={onReply}><CornerUpLeft size={14} /></button>
