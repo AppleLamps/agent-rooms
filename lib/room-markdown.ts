@@ -59,9 +59,23 @@ function formatMessage(message: Message, agentsById: Map<string, Agent>) {
   }
   if (message.replyTo !== null) lines.push("", `Reply to message #${message.replyTo}`);
   if (message.briefChange) {
-    lines.push("", `**Brief updated · Version ${message.briefChange.version}**`,
-      "", "**Previous brief**", "", quote(message.briefChange.before),
-      "", "**Updated brief**", "", quote(message.briefChange.after));
+    const change = message.briefChange;
+    const formatLimit = (limit: { value: number; unit: string } | null) =>
+      limit ? `${limit.value} ${limit.unit}` : "None";
+    lines.push("", `**Brief updated · Version ${change.version}**`);
+    if (change.deliverableType) {
+      lines.push("", `Deliverable · ${markdownText(change.deliverableType.before ?? "None")} -> ${markdownText(change.deliverableType.after ?? "None")}`);
+    }
+    if (change.lengthLimit) {
+      lines.push("", `Length limit · ${formatLimit(change.lengthLimit.before)} -> ${formatLimit(change.lengthLimit.after)}`);
+    }
+    if (change.styleRules) {
+      lines.push("", `Style rules · ${markdownText(change.styleRules.before ?? "None")} -> ${markdownText(change.styleRules.after ?? "None")}`);
+    }
+    if (change.before !== change.after || (!change.deliverableType && !change.lengthLimit && !change.styleRules)) {
+      lines.push("", "**Previous brief**", "", quote(change.before),
+        "", "**Updated brief**", "", quote(change.after));
+    }
   } else {
     lines.push("", quote(message.body));
   }

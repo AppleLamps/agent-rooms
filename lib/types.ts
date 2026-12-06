@@ -1,8 +1,16 @@
 export type RoomSummary = { id: string; title: string; completed: boolean };
 export type Outcome = { body: string; unresolved: string; sourceId: number };
-export type BriefChange = { before: string; after: string; version: number };
 export type LengthLimitUnit = "characters" | "words";
 export type LengthLimit = { value: number; unit: LengthLimitUnit };
+export type BriefFieldDiff<T> = { before: T; after: T };
+export type BriefChange = {
+  before: string;
+  after: string;
+  version: number;
+  deliverableType?: BriefFieldDiff<string | null>;
+  lengthLimit?: BriefFieldDiff<LengthLimit | null>;
+  styleRules?: BriefFieldDiff<string | null>;
+};
 export type Room = RoomSummary & {
   independentFirst: boolean;
   pendingClose: boolean;

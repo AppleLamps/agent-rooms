@@ -387,7 +387,17 @@ export function useRoom(
         }
         const version = room.briefVersion + 1;
         const messageId = room.latest + 1;
-        const change = JSON.stringify({ before: room.brief, after: action.brief, version });
+        const changeObj: Record<string, unknown> = { before: room.brief, after: action.brief, version };
+        if (deliverableType !== room.deliverableType) {
+          changeObj.deliverableType = { before: room.deliverableType, after: deliverableType };
+        }
+        if (!sameLimit) {
+          changeObj.lengthLimit = { before: room.lengthLimit, after: lengthLimit };
+        }
+        if (styleRules !== room.styleRules) {
+          changeObj.styleRules = { before: room.styleRules, after: styleRules };
+        }
+        const change = JSON.stringify(changeObj);
         await query(`insert into messages (room_id, id, author, body, request_id, brief_change)
           values ($1, $2, 'Room owner', 'Brief updated', $3, $4)`, [id, messageId, randomUUID(), change]);
         await query(

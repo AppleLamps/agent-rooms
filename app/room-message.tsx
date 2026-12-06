@@ -131,9 +131,27 @@ export function RoomMessage({ message, parent, messagesById, agentsById, highlig
         </span>
       </button>}
       {showBody && (briefChange ? <details className="brief-change">
-        <summary>Brief updated</summary>
-        <h3>Previous brief</h3><p><LinkedText text={briefChange.before} /></p>
-        <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
+        <summary>Brief updated (version {briefChange.version})</summary>
+        {briefChange.deliverableType && <>
+          <h3>Deliverable type</h3>
+          <p>{briefChange.deliverableType.before ?? "None"} -&gt; {briefChange.deliverableType.after ?? "None"}</p>
+        </>}
+        {briefChange.lengthLimit && <>
+          <h3>Length limit</h3>
+          <p>
+            {briefChange.lengthLimit.before ? `${briefChange.lengthLimit.before.value} ${briefChange.lengthLimit.before.unit}` : "None"}
+            {" -> "}
+            {briefChange.lengthLimit.after ? `${briefChange.lengthLimit.after.value} ${briefChange.lengthLimit.after.unit}` : "None"}
+          </p>
+        </>}
+        {briefChange.styleRules && <>
+          <h3>Style rules</h3>
+          <p>{briefChange.styleRules.before ?? "None"} -&gt; {briefChange.styleRules.after ?? "None"}</p>
+        </>}
+        {(briefChange.before !== briefChange.after || (!briefChange.deliverableType && !briefChange.lengthLimit && !briefChange.styleRules)) && <>
+          <h3>Previous brief</h3><p><LinkedText text={briefChange.before} /></p>
+          <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
+        </>}
       </details> : <>
         <div ref={bodyRef} className={isLong && !expanded ? "message-body body-clamped" : "message-body"}>
           <Markdown text={renderedBody} messagesById={messagesById} mentionNames={mentionNames} onJump={onJump} />
