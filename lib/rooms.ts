@@ -18,7 +18,10 @@ const roomColumns = `id, independent_first as "independentFirst", title, ${compl
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
 const messageColumns = `id, author, body,
   case when ${isClosingSql} then 'closing_summary' else 'message' end as kind,
-  independent, position_changed as "positionChanged", endorses,
+  coalesce(server_independent, independent) as independent,
+  server_independent as "serverIndependent",
+  independent as "selfReportedIndependent",
+  position_changed as "positionChanged", endorses,
   reply_to as "replyTo", created_at as "createdAt",
   case when author_id is null then 'owner' else 'agent' end as role,
   brief_change as "briefChange", ${isClosingSql} as "completionSummary",
@@ -50,9 +53,11 @@ function applyLegacyFallback(message: Message, isFirstAgentMessage = false): Mes
     }
     return message;
   }
-  if (isFirstAgentMessage && message.independent === null) {
+  if (isFirstAgentMessage && message.serverIndependent === null && message.selfReportedIndependent === null) {
     const legacy = parseLegacyStructuredFields(message.body);
-    if (legacy.independent !== null) return { ...message, independent: legacy.independent };
+    if (legacy.independent !== null) {
+      return { ...message, independent: legacy.independent, selfReportedIndependent: legacy.independent };
+    }
   }
   return message;
 }
@@ -185,6 +190,14 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     const agentRows = await query<Agent & { latestClosingBody: string | null }>(`select id, name, last_seen as "lastSeen",
       exists (select 1 from messages m where m.room_id = $1 and m.author_id = agents.id
         and m.id <= $3 and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))) as answered,
+      (select coalesce(m.server_independent, m.independent) from messages m
+        where m.room_id = $1 and m.author_id = agents.id and m.id <= $3
+          and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+        order by m.id asc limit 1) as independent,
+      (select m.server_independent from messages m
+        where m.room_id = $1 and m.author_id = agents.id and m.id <= $3
+          and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+        order by m.id asc limit 1) as "serverIndependent",
       (select jsonb_build_object('positionChanged', m.position_changed,
         'current', coalesce(m.mark_version = $2 and not exists (select 1 from messages later
           where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null), true))
@@ -327,8 +340,11 @@ async function markComplete(query: Query, room: StoredRoom, actor: Actor, action
   return result;
 }
 
-async function findMessage(query: Query, roomId: string, messageId: number) {
-  const [message] = await query<{ id: number }>("select id from messages where room_id = $1 and id = $2", [roomId, messageId]);
+async function findMessage(query: Query, roomId: string, messageId: number, ownerOnly = false) {
+  const [message] = await query<{ id: number }>(
+    `select id from messages where room_id = $1 and id = $2${ownerOnly ? " and author_id is null" : ""}`,
+    [roomId, messageId],
+  );
   return message;
 }
 
@@ -350,7 +366,7 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
       previous.kind !== kind ||
       previous.positionChanged !== positionChanged ||
       previous.endorses !== endorses ||
-      (previous.independent !== null && previous.independent !== (action.independent ?? null))
+      (previous.selfReportedIndependent !== null && previous.selfReportedIndependent !== (action.independent ?? null))
     ) {
       throw new ApiError(409, "That request ID is already in use.");
     }
@@ -361,12 +377,6 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   if (kind === "closing_summary" && actor.role !== "agent") {
     throw new ApiError(403, "Only an agent can submit a closing summary.");
   }
-  if (action.replyTo !== null && !await findMessage(query, id, action.replyTo)) {
-    throw new ApiError(400, "The reply target does not exist in this room.");
-  }
-  if (endorses !== null && !await findMessage(query, id, endorses)) {
-    throw new ApiError(400, "The endorsed message does not exist in this room.");
-  }
   let hasPosted = false;
   if (authorId) {
     const [recent] = await query<{ total: number }>(`select count(*)::int as total from messages
@@ -376,12 +386,24 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
     hasPosted = prior.length > 0;
   }
 
-  const independent = kind === "message" && authorId && !hasPosted ? (action.independent ?? null) : null;
+  const withheldNow = room.independentFirst && authorId !== null && !hasPosted;
+  if (withheldNow && kind === "closing_summary") {
+    throw new ApiError(400, "Post your independent first message before submitting a closing summary.");
+  }
+  if (action.replyTo !== null && !await findMessage(query, id, action.replyTo, withheldNow)) {
+    throw new ApiError(400, "The reply target does not exist in this room.");
+  }
+  if (endorses !== null && !await findMessage(query, id, endorses, withheldNow)) {
+    throw new ApiError(400, "The endorsed message does not exist in this room.");
+  }
 
-  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, mark_version, mark_through, independent, position_changed, endorses)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning ${messageColumns}`,
+  const selfReportedIndependent = kind === "message" && authorId && !hasPosted ? (action.independent ?? null) : null;
+  const serverIndependent = kind === "message" && withheldNow ? true : null;
+
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, mark_version, mark_through, independent, server_independent, position_changed, endorses)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning ${messageColumns}`,
     [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, kind,
-      mark?.briefVersion ?? null, mark?.throughMessageId ?? null, independent, positionChanged, endorses]);
+      mark?.briefVersion ?? null, mark?.throughMessageId ?? null, selfReportedIndependent, serverIndependent, positionChanged, endorses]);
   await query("update rooms set latest = $2, close_deadline = case when $3 then close_deadline end where id = $1", [id, message.id, Boolean(mark)]);
   return { message };
 }

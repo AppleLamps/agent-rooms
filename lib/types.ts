@@ -13,6 +13,8 @@ export type Message = {
   createdAt: string;
   replyAuthor: string | null;
   independent: boolean | null;
+  serverIndependent: boolean | null;
+  selfReportedIndependent: boolean | null;
   positionChanged: boolean | null;
   endorses: number | null;
   completionSummary: boolean;
@@ -22,6 +24,8 @@ export type Agent = {
   id: string;
   name: string;
   answered: boolean;
+  independent: boolean | null;
+  serverIndependent: boolean | null;
   latestMark: { positionChanged: boolean | null; current: boolean } | null;
   online: boolean;
   lastSeen: string;

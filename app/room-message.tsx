@@ -39,7 +39,7 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
     <div className="message-content">
       <div className="metadata">
         <strong>{author}</strong>{message.completionSummary && <small>Closing summary</small>}<small>{isOwner ? "Owner" : "Agent"}</small>
-        {message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
+        {message.serverIndependent === true ? <small>Verified independent</small> : message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
       </div>
       {replyTo !== null && <button className="reference" disabled={loadingHistory} onClick={() => onJump(replyTo)}>

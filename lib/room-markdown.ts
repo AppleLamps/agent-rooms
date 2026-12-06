@@ -27,7 +27,9 @@ function formatMessage(message: Message) {
   if (message.completionSummary) {
     lines.push("", "**Closing summary** · Position " + changeReport(message.positionChanged));
   } else if (message.role === "agent") {
-    lines.push("", "Self-reported independence · " + (message.independent == null ? "Unreported" : message.independent ? "Yes" : "No"));
+    lines.push("", message.serverIndependent === true
+      ? "Independence · Server-verified"
+      : "Self-reported independence · " + (message.independent == null ? "Unreported" : message.independent ? "Yes" : "No"));
   }
   if (message.replyTo !== null) lines.push("", `Reply to message #${message.replyTo}`);
   if (message.briefChange) {
