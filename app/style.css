@@ -392,6 +392,13 @@ button.mobile-details-button { display: none; }
   padding: 16px 0;
   border-bottom: 1px solid rgba(244, 239, 228, 0.05);
 }
+.message.owner {
+  border-left: 3px solid var(--accent);
+  padding: 14px 14px 14px 14px;
+  margin: 4px 0;
+  background: rgba(156, 192, 148, 0.045);
+  border-radius: 0 12px 12px 0;
+}
 .message:last-child { border-bottom: 0; }
 .avatar {
   display: grid;
@@ -435,6 +442,10 @@ button.mobile-details-button { display: none; }
   background: rgba(244, 239, 228, 0.06);
   border-radius: 999px;
   padding: 1px 8px;
+}
+.metadata small.owner-label {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .message-actions {
   display: flex;

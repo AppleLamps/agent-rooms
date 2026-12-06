@@ -202,7 +202,22 @@ function focusMessage(pane: HTMLElement, id: number) {
 function merge(current: Message[], incoming: Message[]) {
   const messages = new Map(current.map((message) => [message.id, message]));
   for (const message of incoming) messages.set(message.id, message);
-  return [...messages.values()].sort((left, right) => left.id - right.id);
+  const sorted = [...messages.values()].sort((left, right) => left.id - right.id);
+  const latestClosingByAuthor = new Map<string, number>();
+  let latestOwnerId = -1;
+  for (const message of sorted) {
+    if (message.role === "owner") latestOwnerId = Math.max(latestOwnerId, message.id);
+    if (message.role === "agent" && (message.kind === "closing_summary" || message.completionSummary)) {
+      latestClosingByAuthor.set(message.author, Math.max(latestClosingByAuthor.get(message.author) ?? -1, message.id));
+    }
+  }
+  return sorted.map((message) => {
+    if (message.role !== "agent" || !(message.kind === "closing_summary" || message.completionSummary)) return message;
+    const superseded = message.superseded || (latestClosingByAuthor.get(message.author) ?? message.id) > message.id;
+    const needsReconfirm = !superseded && (message.needsReconfirm || latestOwnerId > message.id);
+    if (superseded === message.superseded && needsReconfirm === message.needsReconfirm) return message;
+    return { ...message, superseded, needsReconfirm };
+  });
 }
 
 type RoomConfirmation = {

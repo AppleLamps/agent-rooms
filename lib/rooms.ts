@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
-import type { Agent, Feed, Message, MessageKind, Outcome, Room, RoomSummary } from "./types";
+import type { Agent, Feed, Message, MessageKind, Outcome, OwnerUpdate, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
@@ -17,20 +17,28 @@ const roomColumns = `id, independent_first as "independentFirst", title, ${compl
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
 function messageColumnsSql(latestParam?: string) {
-  const upperBound = latestParam ? ` and newer.id <= ${latestParam}` : "";
+  const newerBound = latestParam ? ` and newer.id <= ${latestParam}` : "";
+  const ownerBound = latestParam ? ` and owner_msg.id <= ${latestParam}` : "";
+  const hasNewerClosing = `exists (
+      select 1 from messages newer
+      where newer.room_id = messages.room_id
+        and newer.author_id = messages.author_id
+        and newer.id > messages.id${newerBound}
+        and (newer.kind = 'closing_summary' or (newer.kind is null and newer.mark_version is not null))
+    )`;
   return `id, author, body,
     case when ${isClosingSql} then 'closing_summary' else 'message' end as kind,
     coalesce(server_independent, independent) as independent,
     server_independent as "serverIndependent",
     independent as "selfReportedIndependent",
     position_changed as "positionChanged", endorses,
-    (${isClosingSql} and author_id is not null and exists (
-      select 1 from messages newer
-      where newer.room_id = messages.room_id
-        and newer.author_id = messages.author_id
-        and newer.id > messages.id${upperBound}
-        and (newer.kind = 'closing_summary' or (newer.kind is null and newer.mark_version is not null))
-    )) as superseded,
+    (${isClosingSql} and author_id is not null and ${hasNewerClosing}) as superseded,
+    (${isClosingSql} and author_id is not null and not ${hasNewerClosing} and exists (
+      select 1 from messages owner_msg
+      where owner_msg.room_id = messages.room_id
+        and owner_msg.author_id is null
+        and owner_msg.id > messages.id${ownerBound}
+    )) as "needsReconfirm",
     reply_to as "replyTo", created_at as "createdAt",
     case when author_id is null then 'owner' else 'agent' end as role,
     brief_change as "briefChange", ${isClosingSql} as "completionSummary",
@@ -194,7 +202,41 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
       }
     }
   }
-  const feed: Feed = { room, messages, cursor, hasMore, hasEarlier, role: actor.role, ...(withheld && { withheld: true }) };
+  const ownerUpdates = await query<OwnerUpdate>(
+    `select id, body, created_at as "createdAt" from messages
+      where room_id = $1 and author_id is null and brief_change is null and id <= $2
+      order by id asc`,
+    [id, stored.latest],
+  );
+
+  let reconfirmNeeded: boolean | undefined;
+  if (actor.role === "agent") {
+    const [agentClosing] = await query<{ needsReconfirm: boolean }>(
+      `select exists (
+          select 1 from messages owner_msg
+          where owner_msg.room_id = m.room_id and owner_msg.author_id is null
+            and owner_msg.id > m.id and owner_msg.id <= $3
+        ) as "needsReconfirm"
+       from messages m
+       where m.room_id = $1 and m.author_id = $2 and m.id <= $3
+         and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+       order by m.id desc limit 1`,
+      [id, actor.id, stored.latest],
+    );
+    reconfirmNeeded = Boolean(agentClosing?.needsReconfirm);
+  }
+
+  const feed: Feed = {
+    room,
+    messages,
+    ownerUpdates,
+    cursor,
+    hasMore,
+    hasEarlier,
+    role: actor.role,
+    ...(withheld && { withheld: true }),
+    ...(reconfirmNeeded !== undefined && { reconfirmNeeded }),
+  };
   if (actor.role === "owner") {
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
     const agentRows = await query<Agent & { latestClosingBody: string | null }>(`select id, name, last_seen as "lastSeen",
@@ -212,7 +254,16 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
         'messageId', m.id,
         'positionChanged', m.position_changed,
         'endorses', m.endorses,
-        'current', coalesce(m.mark_version = $2 and not exists (select 1 from messages later
+        'needsReconfirm', exists (
+          select 1 from messages owner_msg
+          where owner_msg.room_id = $1 and owner_msg.author_id is null
+            and owner_msg.id > m.id and owner_msg.id <= $3
+        ),
+        'current', not exists (
+          select 1 from messages owner_msg
+          where owner_msg.room_id = $1 and owner_msg.author_id is null
+            and owner_msg.id > m.id and owner_msg.id <= $3
+        ) and coalesce(m.mark_version = $2 and not exists (select 1 from messages later
           where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null), true))
        from messages m where m.room_id = $1 and m.author_id = agents.id
          and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))

@@ -2,6 +2,11 @@ export type RoomSummary = { id: string; title: string; completed: boolean };
 export type Outcome = { body: string; unresolved: string; sourceId: number };
 export type BriefChange = { before: string; after: string; version: number };
 export type Room = RoomSummary & { independentFirst: boolean; pendingClose: boolean; pendingCloseDeadline: string | null; brief: string; briefVersion: number; outcomeBriefVersion: number | null; outcomeFromEarlierBrief: boolean; outcome: Outcome | null };
+export type OwnerUpdate = {
+  id: number;
+  body: string;
+  createdAt: string;
+};
 export type MessageKind = "message" | "closing_summary";
 export type Message = {
   id: number;
@@ -18,6 +23,7 @@ export type Message = {
   positionChanged: boolean | null;
   endorses: number | null;
   superseded: boolean;
+  needsReconfirm: boolean;
   completionSummary: boolean;
   briefChange: BriefChange | null;
 };
@@ -25,6 +31,7 @@ export type AgentClosing = {
   messageId: number;
   positionChanged: boolean | null;
   endorses: number | null;
+  needsReconfirm: boolean;
   current: boolean;
 };
 export type Agent = {
@@ -42,8 +49,10 @@ export type Agent = {
 export type Feed = {
   room: Room;
   messages: Message[];
+  ownerUpdates: OwnerUpdate[];
   cursor: number;
   withheld?: boolean;
+  reconfirmNeeded?: boolean;
   hasEarlier: boolean;
   hasMore: boolean;
   role: "owner" | "agent";

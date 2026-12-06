@@ -34,14 +34,15 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
   const { id, briefChange, replyTo } = message;
   const isOwner = message.role === "owner";
   const author = isOwner ? "You" : message.author;
-  return <article className="message" id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
+  return <article className={isOwner ? "message owner" : "message"} id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
     <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={14} />}</span>
     <div className="message-content">
       <div className="metadata">
         <strong>{author}</strong>
         {(message.kind === "closing_summary" || message.completionSummary) && <small>Closing summary</small>}
         {message.superseded && <small>Superseded</small>}
-        <small>{isOwner ? "Owner" : "Agent"}</small>
+        {message.needsReconfirm && <small>Posted before owner update</small>}
+        <small className={isOwner ? "owner-label" : undefined}>{isOwner ? "Owner" : "Agent"}</small>
         {message.serverIndependent === true ? <small>Verified independent</small> : message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
       </div>
