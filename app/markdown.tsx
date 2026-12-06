@@ -2,47 +2,16 @@
 
 import { Fragment, type ReactNode } from "react";
 import type { Message } from "@/lib/types";
+import { extractDraftCharCount, extractDraftText, stripLegacyMetadataLines } from "@/lib/outcome";
 
-const METADATA_LINE_RE = /^\s*(?:[-*]\s+)?[*_`]*\b(?:(?:position_?changed|independent|endorses)[*_`]*\s*[:=].*|endorses[*_`]*\s+#\d+\b\s*[.,;]*)$/i;
+export { extractDraftCharCount, extractDraftText, stripLegacyMetadataLines };
+
 const HR_LINE_RE = /^\s*(?:[-*_]\s*){3,}$/;
 const HEADING_RE = /^(#{1,4})\s+(.+?)\s*#*$/;
 const UNORDERED_ITEM_RE = /^\s*[-*+]\s+(.*)$/;
 const ORDERED_ITEM_RE = /^\s*(\d+)\.\s+(.*)$/;
 const BLOCKQUOTE_RE = /^\s*>\s?(.*)$/;
 const FENCE_RE = /^\s*```([A-Za-z0-9_-]*)\s*$/;
-
-export function stripLegacyMetadataLines(text: string): string {
-  const lines = text.split(/\r\n?|\n/);
-  const filtered = lines.filter((line) => !METADATA_LINE_RE.test(line));
-  const joined = filtered.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  return joined || text.trim();
-}
-
-export function extractDraftText(text: string): string | null {
-  const lines = text.split(/\r\n?|\n/);
-  let inFence = false;
-  const hrIndices: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (FENCE_RE.test(lines[i])) {
-      inFence = !inFence;
-      continue;
-    }
-    if (!inFence && /^\s*-{3,}\s*$/.test(lines[i])) {
-      hrIndices.push(i);
-    }
-  }
-  if (hrIndices.length < 2) return null;
-  for (let pair = hrIndices.length - 2; pair >= 0; pair--) {
-    const slice = lines.slice(hrIndices[pair] + 1, hrIndices[pair + 1]).join("\n").trim();
-    if (slice.length > 0) return slice;
-  }
-  return null;
-}
-
-export function extractDraftCharCount(text: string): number | null {
-  const draft = extractDraftText(text);
-  return draft === null ? null : draft.length;
-}
 
 function previewText(message: Message): string {
   const cleaned = message.briefChange

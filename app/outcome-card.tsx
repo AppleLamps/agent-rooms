@@ -3,69 +3,10 @@
 import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
 import type { Agent, Message, Outcome, Room } from "@/lib/types";
-import { extractDraftText, Markdown, stripLegacyMetadataLines } from "./markdown";
+import { endorsementState, measureOutcomeLength, resolveOutcome, type ResolvedOutcome } from "@/lib/outcome";
+import { Markdown } from "./markdown";
 
-export type ResolvedOutcome = {
-  source: "saved" | "consensus";
-  body: string;
-  unresolved: string;
-  sourceId: number;
-  fromEarlierBrief: boolean;
-  briefVersion: number | null;
-};
-
-export function resolveOutcome(room: Room, agents: Agent[], byId: Map<number, Message>): ResolvedOutcome | null {
-  if (room.outcome) {
-    return {
-      source: "saved",
-      body: room.outcome.body,
-      unresolved: room.outcome.unresolved,
-      sourceId: room.outcome.sourceId,
-      fromEarlierBrief: room.outcomeFromEarlierBrief,
-      briefVersion: room.outcomeBriefVersion,
-    };
-  }
-  const active = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
-  const pool = active.length > 0
-    ? active
-    : agents.filter((agent) => agent.status !== "revoked" && (agent.answered || agent.latestClosing !== null));
-  if (pool.length === 0) return null;
-
-  let endorsedId: number | null = null;
-  for (const agent of pool) {
-    const closing = agent.latestClosing;
-    if (!closing || closing.needsReconfirm || closing.endorses === null) return null;
-    if (endorsedId === null) endorsedId = closing.endorses;
-    else if (endorsedId !== closing.endorses) return null;
-  }
-  if (endorsedId === null) return null;
-
-  const sourceMessage = byId.get(endorsedId);
-  const body = sourceMessage
-    ? (sourceMessage.briefChange?.after ?? stripLegacyMetadataLines(sourceMessage.body))
-    : "";
-  return {
-    source: "consensus",
-    body,
-    unresolved: "",
-    sourceId: endorsedId,
-    fromEarlierBrief: false,
-    briefVersion: room.briefVersion,
-  };
-}
-
-function endorsementState(agent: Agent, outcomeSourceId: number): {
-  kind: "endorsed" | "other" | "reconfirm" | "none";
-  label: string;
-  targetId?: number;
-} {
-  const closing = agent.latestClosing;
-  if (!closing) return { kind: "none", label: "No closing yet" };
-  if (closing.needsReconfirm) return { kind: "reconfirm", label: "Needs reconfirm" };
-  if (closing.endorses === null) return { kind: "none", label: "No closing yet" };
-  if (closing.endorses === outcomeSourceId) return { kind: "endorsed", label: "Endorsed" };
-  return { kind: "other", label: `Endorses #${closing.endorses}`, targetId: closing.endorses };
-}
+export { resolveOutcome, type ResolvedOutcome };
 
 export function OutcomeCard({
   room,
@@ -102,17 +43,7 @@ export function OutcomeCard({
     </section>;
   }
 
-  const measuredText = extractDraftText(resolved.body) ?? resolved.body.trim();
-  const charCount = measuredText.length;
-  const wordCount = measuredText ? measuredText.split(/\s+/).length : 0;
-  let limitWarning: string | null = null;
-  if (room.lengthLimit && measuredText) {
-    if (room.lengthLimit.unit === "characters" && charCount > room.lengthLimit.value) {
-      limitWarning = `Exceeds ${room.lengthLimit.value} character limit (${charCount} chars)`;
-    } else if (room.lengthLimit.unit === "words" && wordCount > room.lengthLimit.value) {
-      limitWarning = `Exceeds ${room.lengthLimit.value} word limit (${wordCount} words)`;
-    }
-  }
+  const { measuredText, charCount, limitWarning } = measureOutcomeLength(resolved.body, room.lengthLimit);
 
   const listedAgents = agents.filter((agent) => agent.status !== "revoked");
 

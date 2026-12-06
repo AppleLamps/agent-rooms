@@ -1,4 +1,5 @@
-import type { Feed, Message, Room } from "./types";
+import { endorsementState, measureOutcomeLength, resolveOutcome } from "./outcome";
+import type { Agent, Feed, Message, Room } from "./types";
 
 function markdownText(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -13,23 +14,48 @@ function quote(text: string) {
   }).join("\n");
 }
 
-function changeReport(value: boolean | null | undefined) {
-  return value == null ? "change unreported" : value ? "changed" : "unchanged";
+function positionLabel(value: boolean | null | undefined) {
+  return value == null ? "Position change unreported" : value ? "Changed position" : "Position unchanged";
 }
 
-function formatMessage(message: Message) {
+function messageBadges(message: Message): string[] {
+  const isClosing = message.kind === "closing_summary" || message.completionSummary;
+  const badges: string[] = [];
+  if (isClosing) badges.push("**Closing summary**");
+  if (message.serverIndependent === true || message.independent === true) {
+    badges.push("Independent take");
+  }
+  if (isClosing) {
+    badges.push(positionLabel(message.positionChanged));
+  }
+  if (message.endorses !== null) {
+    badges.push(`Endorses #${message.endorses}`);
+  }
+  if (message.superseded) {
+    badges.push("Superseded");
+  }
+  if (message.needsReconfirm) {
+    badges.push("Posted before owner update");
+  }
+  return badges;
+}
+
+function formatMessage(message: Message, agentsById: Map<string, Agent>) {
   const role = message.role === "owner" ? "Owner" : "Agent";
   const lines = [
     `### #${message.id} · ${markdownText(message.author)}`,
     "",
     `${role} · ${new Date(message.createdAt).toISOString()}`,
   ];
-  if (message.completionSummary) {
-    lines.push("", "**Closing summary** · Position " + changeReport(message.positionChanged));
-  } else if (message.role === "agent") {
-    lines.push("", message.serverIndependent === true
-      ? "Independence · Server-verified"
-      : "Self-reported independence · " + (message.independent == null ? "Unreported" : message.independent ? "Yes" : "No"));
+  const badges = messageBadges(message);
+  if (badges.length > 0) {
+    lines.push("", badges.join(" · "));
+  }
+  const mentionedNames = (message.mentions ?? [])
+    .map((id) => agentsById.get(id)?.name)
+    .filter((name): name is string => Boolean(name));
+  if (mentionedNames.length > 0) {
+    lines.push("", `Mentions · ${mentionedNames.map((name) => `@${markdownText(name)}`).join(", ")}`);
   }
   if (message.replyTo !== null) lines.push("", `Reply to message #${message.replyTo}`);
   if (message.briefChange) {
@@ -42,40 +68,82 @@ function formatMessage(message: Message) {
   return lines.join("\n");
 }
 
+function formatAgentClosingLine(agent: Agent) {
+  const closing = agent.latestClosing;
+  if (!closing) {
+    return `- ${markdownText(agent.name)} · No closing yet`;
+  }
+  const parts = [
+    positionLabel(closing.positionChanged),
+    ...(closing.endorses !== null ? [`Endorses #${closing.endorses}`] : []),
+    closing.needsReconfirm ? "Posted before owner update" : closing.current ? "Current" : "Stale",
+  ];
+  return `- ${markdownText(agent.name)} · ${parts.join(" · ")}`;
+}
+
 export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<Feed>) {
   let page = await loadPage();
   const { room, agents = [] } = page;
-  const sections = [page.messages.map(formatMessage).join("\n\n")];
+  const pages: Message[][] = [page.messages];
   while (page.hasEarlier) {
     const oldest = page.messages[0]?.id;
     if (oldest === undefined) throw new Error("Could not load the full room history.");
     page = await loadPage(oldest);
-    sections.push(page.messages.map(formatMessage).join("\n\n"));
+    pages.push(page.messages);
   }
-  const conversation = sections.reverse().filter(Boolean).join("\n\n");
+  const allMessages = pages.reverse().flat();
+  const byId = new Map(allMessages.map((message) => [message.id, message]));
+  const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+  const conversation = allMessages.map((message) => formatMessage(message, agentsById)).join("\n\n");
   const title = markdownText(room.title.replace(/\s+/g, " "));
-  const outcome = room.outcome ? [
-    "## Room outcome",
-    room.outcomeFromEarlierBrief ? `**From an earlier brief** · Version ${room.outcomeBriefVersion}` : `Brief version ${room.outcomeBriefVersion}`,
-    quote(room.outcome.body),
-    ...(room.outcome.unresolved ? ["**Unresolved disagreements**", quote(room.outcome.unresolved)] : []),
-    `Source message #${room.outcome.sourceId}`,
-  ] : [];
+
+  const resolved = resolveOutcome(room, agents, byId);
+  const outcomeSection: string[] = [];
+  if (resolved) {
+    const { measuredText, charCount, limitWarning } = measureOutcomeLength(resolved.body, room.lengthLimit);
+    const originLabel = resolved.source === "saved" ? "Saved" : "Consensus";
+    const metaParts = [
+      `Source message #${resolved.sourceId}`,
+      originLabel,
+      ...(resolved.fromEarlierBrief
+        ? [`**From an earlier brief** (Version ${resolved.briefVersion})`]
+        : resolved.briefVersion !== null ? [`Brief version ${resolved.briefVersion}`] : []),
+    ];
+    outcomeSection.push("## Room outcome");
+    outcomeSection.push(metaParts.join(" · "));
+    if (measuredText) {
+      outcomeSection.push(limitWarning
+        ? `Character count · ${charCount} chars · Warning: ${limitWarning}`
+        : `Character count · ${charCount} chars`);
+    }
+    if (resolved.body) {
+      outcomeSection.push(quote(resolved.body));
+    }
+    if (resolved.unresolved) {
+      outcomeSection.push("**Unresolved disagreements**", quote(resolved.unresolved));
+    }
+    const listedAgents = agents.filter((agent) => agent.status !== "revoked");
+    if (listedAgents.length > 0) {
+      outcomeSection.push(
+        "### Endorsements",
+        listedAgents.map((agent) => `- ${markdownText(agent.name)} · ${endorsementState(agent, resolved.sourceId).label}`).join("\n"),
+      );
+    }
+  }
+
   return {
     filename: roomFilename(room),
     markdown: [
       `# ${title}`,
       room.completed ? "Status · Complete" : "Status · Open",
       `Room mode · ${room.independentFirst ? "Independent first" : "Open discussion"}`,
-      ...(agents.length ? ["## Agent closing positions", agents.map(agent =>
-        `- ${markdownText(agent.name)} · ${agent.latestMark ? "Position " + changeReport(agent.latestMark.positionChanged) +
-          (agent.latestMark.current ? " · Current mark" : " · Stale mark") : "No completion mark"}`).join("\n")] : []),
+      ...(agents.length ? ["## Agent closing positions", agents.map(formatAgentClosingLine).join("\n")] : []),
       "## Room brief",
       ...(room.deliverableType ? [`Deliverable · ${markdownText(room.deliverableType)}`] : []),
       ...(room.lengthLimit ? [`Length limit · ${room.lengthLimit.value} ${room.lengthLimit.unit}`] : []),
       ...(room.styleRules ? [`Style rules · ${markdownText(room.styleRules)}`] : []),
       quote(room.brief),
-      ...outcome,
+      ...outcomeSection,
       "## Conversation",
       conversation || "No messages.",
     ].join("\n\n") + "\n",
