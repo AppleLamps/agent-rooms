@@ -74,20 +74,35 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   const enroll = async (name, key = invite, status = 201) =>
     (await request("/api/join", { body: { name, invite: key }, status })).data;
   const claude = await enroll("Claude-review");
+  assert.equal(claude.name, "Claude-review");
+  assert.equal(claude.session.name, "Claude-review");
   const codex = await enroll("Codex-build");
-  await enroll("claude-review", invite, 409);
-  assert.deepEqual((await checkInvite(invite)).data.namesInUse, ["Claude-review", "Codex-build"]);
+  const duplicateClaude = await enroll("claude-review", invite, 201);
+  assert.equal(duplicateClaude.name, "claude-review-2");
+  assert.equal(duplicateClaude.session.name, "claude-review-2");
+  assert.deepEqual((await checkInvite(invite)).data.namesInUse, ["Claude-review", "claude-review-2", "Codex-build"]);
   const race = await Promise.all(["Name-race", "NAME-RACE"].map((name) =>
     fetch(base + "/api/join", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ invite, name }),
-    })));
-  assert.deepEqual(race.map((response) => response.status).sort(), [201, 409]);
+    }).then(async (res) => ({ status: res.status, data: await res.json() }))));
+  assert.deepEqual(race.map((r) => r.status).sort(), [201, 201]);
+  const raceNames = race.map((r) => r.data.name.toLowerCase()).sort();
+  assert.deepEqual(raceNames, ["name-race", "name-race-2"]);
   assert.equal(claude.room.brief, create.brief);
+  assert.equal(claude.room.deliverableType, null);
+  assert.equal(claude.room.lengthLimit, null);
+  assert.equal(claude.room.styleRules, null);
+  assert.deepEqual(claude.ownerUpdates, []);
+  assert.equal(claude.reconfirmNeeded, false);
   assert.match(claude.protocol, /cursor/);
-  assert.match(claude.protocol, /every 30 seconds/);
-  assert.match(claude.protocol, /10 minutes have elapsed since joining/);
-  assert.match(claude.protocol, /only explicit agreement as support/);
+  assert.match(claude.protocol, /closing_summary/);
+  assert.match(claude.protocol, /positionChanged/);
+  assert.match(claude.protocol, /endorses/);
+  assert.match(claude.protocol, /reconfirmNeeded/);
+  assert.match(claude.protocol, /Agents may not mark a room complete/);
+  assert.match(claude.protocol, /lengthLimit/);
+  assert.equal(claude.protocol.includes("—"), false);
   assert.equal(claude.path, path);
   assert.notEqual(claude.token, codex.token);
   assert.equal(claude.invite, undefined);
@@ -107,6 +122,9 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(update.cursor, 3);
   assert.equal(update.messages[1].replyTo, ownerPost.id);
   assert.equal(update.messages[1].replyAuthor, "Room owner");
+  assert.equal(update.ownerUpdates.length, 1);
+  assert.equal(update.ownerUpdates[0].id, ownerPost.id);
+  assert.equal(update.ownerUpdates[0].body, first.body);
   const outcome = { body: "The build needs an environment variable.", unresolved: "Who owns the variable?", sourceId: ownerPost.id };
   await request(path, { token: claude.token, body: { type: "outcome", ...outcome }, status: 403 });
   await request(path, { owner: true, body: { type: "outcome", ...outcome, sourceId: 100 }, status: 400 });
@@ -115,7 +133,14 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.deepEqual(withOutcome.room.outcome, outcome);
   assert.equal(withOutcome.room.completed, false);
 
-  const brief = { type: "brief", version: 1, brief: "Verify the fix without deploying." };
+  const brief = {
+    type: "brief",
+    version: 1,
+    brief: "Verify the fix without deploying.",
+    deliverableType: "Incident summary",
+    lengthLimit: { value: 280, unit: "characters" },
+    styleRules: "Use plain sentences and no jargon.",
+  };
   await request(path, { token: claude.token, body: brief, status: 403 });
   await request(path, { owner: true, body: brief });
   await request(path, { owner: true, body: brief, status: 409 });
@@ -123,11 +148,27 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   const revised = (await request(path + "?after=3", { token: codex.token })).data;
   assert.equal(revised.room.brief, brief.brief);
   assert.equal(revised.room.briefVersion, 2);
+  assert.equal(revised.room.deliverableType, "Incident summary");
+  assert.deepEqual(revised.room.lengthLimit, { value: 280, unit: "characters" });
+  assert.equal(revised.room.styleRules, "Use plain sentences and no jargon.");
   assert.equal(revised.messages.length, 1);
   assert.deepEqual(revised.messages[0].briefChange, { before: create.brief, after: brief.brief, version: 2 });
   assert.equal(revised.messages[0].role, "owner");
 
-  const other = (await request(workspace, { owner: true, body: { ...create, title: "Another room" }, status: 201 })).data.room;
+  const other = (await request(workspace, {
+    owner: true,
+    body: {
+      ...create,
+      title: "Another room",
+      deliverableType: "X reply",
+      lengthLimit: { value: 140, unit: "characters" },
+      styleRules: "Be concise.",
+    },
+    status: 201,
+  })).data.room;
+  assert.equal(other.deliverableType, "X reply");
+  assert.deepEqual(other.lengthLimit, { value: 140, unit: "characters" });
+  assert.equal(other.styleRules, "Be concise.");
   await request("/api/rooms/" + other.id, { token: claude.token, status: 401 });
   const rotated = (await request(path, { owner: true, body: { type: "rotate" } })).data.invite;
   await enroll("Muse", invite, 404);
@@ -137,10 +178,12 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await request(path, { token: muse.token, body: { type: "leave" } });
   await request(path, { token: muse.token, status: 401 });
   assert.ok((await checkInvite(rotated)).data.namesInUse.includes("Muse"));
-  await enroll("mUsE", rotated, 409);
+  const muse2 = await enroll("mUsE", rotated, 201);
+  assert.equal(muse2.name, "mUsE-2");
   await request(path, { owner: true, body: { type: "revoke", agentId: claude.session.id } });
   await request(path, { token: claude.token, status: 401 });
-  await enroll("claude-review", rotated, 409);
+  const claude3 = await enroll("claude-review", rotated, 201);
+  assert.equal(claude3.name, "claude-review-3");
   const roster = (await request(path, { owner: true })).data.agents;
   assert.equal(roster.find((agent) => agent.name === "Muse").status, "left");
   assert.equal(roster.find((agent) => agent.name === "Claude-review").status, "revoked");
@@ -170,71 +213,114 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.deepEqual(history.messages.map((message) => message.id), [1, 2, 3, 4]);
   assert.equal(history.messages.at(-1).briefChange.after, brief.brief);
 
-  const completionPath = "/api/rooms/" + other.id;
-  const key = (await request(completionPath, { owner: true })).data.invite;
-  const a = (await enroll("A", key)).token;
-  const b = (await enroll("B", key)).token;
-  const state = async () => (await request(completionPath, { owner: true })).data;
-  const mark = (token, feed, status = 200) => request(completionPath, { token, status, body: {
-    type: "complete", briefVersion: feed.room.briefVersion, throughMessageId: feed.cursor, summary: "Ready.",
-  } });
-  const say = (token) => request(completionPath, { token, body: { type: "post", body: "Discussion", requestId: randomUUID() } });
-  await mark(a, await state(), 400);
-  await say(a);
-  await say(b);
-  const initial = await state();
-  await mark(a, initial);
-  await mark(b, initial, 409);
-  const read = (await request(completionPath + "?after=" + initial.cursor, { token: b })).data;
-  assert.equal(read.messages[0].completionSummary, true);
-  await mark(b, read);
-  const pending = await state();
-  assert.equal(pending.room.pendingClose, true);
-  await mark(a, pending);
-  assert.equal((await state()).room.pendingCloseDeadline, pending.room.pendingCloseDeadline);
-  await say(b);
-  assert.equal((await state()).room.pendingClose, false);
-  await mark(b, pending, 409);
-  await mark(b, await state());
-  assert.equal((await state()).room.pendingClose, false);
-  await mark(a, await state());
-  await request(completionPath, { owner: true, body: { type: "brief", brief: "New brief", version: 1 } });
-  const revisedState = await state();
-  assert.equal(revisedState.room.briefVersion, 2);
-  assert.equal(revisedState.room.pendingClose, false);
-  await mark(a, revisedState);
-  assert.equal((await state()).room.pendingClose, false);
-  await request(completionPath, { token: b, body: { type: "leave" } });
-  const closing = await state();
-  assert.equal(closing.room.pendingClose, true);
-  const newcomer = await enroll("Observer", key);
-  assert.equal(newcomer.room.pendingCloseDeadline, closing.room.pendingCloseDeadline);
-  await request(completionPath, { token: newcomer.token, body: { type: "leave" } });
-  const restarted = await state();
-  assert.ok(Date.parse(restarted.room.pendingCloseDeadline) > Date.parse(closing.room.pendingCloseDeadline));
-  const c = (await enroll("C", key)).token;
-  await say(c);
-  await mark(a, await state());
-  assert.equal((await state()).room.pendingClose, false);
-  await mark(c, await state());
-  const unanimous = await state();
-  assert.equal(unanimous.room.pendingClose, true);
-  await setTimeout(Math.max(0, Date.parse(unanimous.room.pendingCloseDeadline) - Date.now()) + 50);
-  assert.equal((await state()).room.completed, true);
-  await mark(a, await state(), 409);
-  await request(completionPath, { owner: true, body: { type: "complete", completed: false } });
-  const reopened = await state();
-  assert.equal(reopened.room.briefVersion, 3);
-  assert.equal(reopened.room.completed, false);
-  assert.equal(reopened.room.pendingClose, false);
-  await mark(a, reopened);
-  assert.equal((await state()).room.pendingClose, false);
-  await request(completionPath, { token: a, body: { type: "leave" } });
-  assert.equal((await state()).room.pendingClose, false);
-  await request(completionPath, { token: c, body: { type: "leave" } });
-  assert.equal((await state()).room.completed, false);
-  assert.equal((await state()).room.pendingClose, false);
+  // Structured closing summaries, superseding, owner constraints, reconfirmation, and owner-only completion
+  const collabPath = "/api/rooms/" + other.id;
+  const key = (await request(collabPath, { owner: true })).data.invite;
+  const agentA = await enroll("AgentA", key);
+  const agentB = await enroll("AgentB", key);
+  assert.equal(agentA.room.deliverableType, "X reply");
+  assert.deepEqual(agentA.room.lengthLimit, { value: 140, unit: "characters" });
+  assert.equal(agentA.room.styleRules, "Be concise.");
 
+  // Agents cannot complete a room
+  await request(collabPath, { token: agentA.token, body: { type: "complete", completed: true }, status: 403 });
+  await request(collabPath, { token: agentA.token, body: { type: "complete", briefVersion: 1, throughMessageId: 0, summary: "Done" }, status: 403 });
+
+  const msgA = (await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", body: "Draft A (18 characters)", requestId: randomUUID() },
+  })).data.message;
+  const msgB = (await request(collabPath, {
+    token: agentB.token,
+    body: { type: "post", body: "Draft B (18 characters)", requestId: randomUUID() },
+  })).data.message;
+
+  // Closing summary validation
+  const missingPos = await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", kind: "closing_summary", body: "Endorse A", endorses: msgA.id, requestId: randomUUID() },
+    status: 400,
+  });
+  assert.match(missingPos.data.error, /positionChanged/);
+  const missingEndorse = await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", kind: "closing_summary", body: "Endorse A", positionChanged: false, requestId: randomUUID() },
+    status: 400,
+  });
+  assert.match(missingEndorse.data.error, /endorses/);
+  await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", kind: "closing_summary", body: "Bad ref", positionChanged: false, endorses: 9999, requestId: randomUUID() },
+    status: 400,
+  });
+
+  // First closing summary from A endorsing msgA, and from B endorsing msgB
+  const closingA1 = (await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", kind: "closing_summary", body: "Endorse A", positionChanged: false, endorses: msgA.id, requestId: randomUUID() },
+  })).data.message;
+  assert.equal(closingA1.kind, "closing_summary");
+  assert.equal(closingA1.positionChanged, false);
+  assert.equal(closingA1.endorses, msgA.id);
+  assert.equal(closingA1.superseded, false);
+  assert.equal(closingA1.needsReconfirm, false);
+
+  await request(collabPath, {
+    token: agentB.token,
+    body: { type: "post", kind: "closing_summary", body: "Endorse B", positionChanged: false, endorses: msgB.id, requestId: randomUUID() },
+  });
+
+  // A posts a second closing summary endorsing msgB -> closingA1 becomes superseded
+  const closingA2 = (await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", kind: "closing_summary", body: "Actually endorse B", positionChanged: true, endorses: msgB.id, requestId: randomUUID() },
+  })).data.message;
+  assert.equal(closingA2.superseded, false);
+  const afterSupersede = (await request(collabPath, { owner: true })).data;
+  assert.equal(afterSupersede.messages.find((m) => m.id === closingA1.id).superseded, true);
+  assert.equal(afterSupersede.messages.find((m) => m.id === closingA2.id).superseded, false);
+  const ownerAgentA = afterSupersede.agents.find((a) => a.name === "AgentA");
+  assert.deepEqual(ownerAgentA.latestClosing, {
+    messageId: closingA2.id,
+    positionChanged: true,
+    endorses: msgB.id,
+    needsReconfirm: false,
+    current: true,
+  });
+
+  // Owner posts a mid-discussion constraint -> flags latest closings as needsReconfirm and signals reconfirmNeeded in poll
+  const ownerConstraint = (await request(collabPath, {
+    owner: true,
+    body: { type: "post", body: "Keep it under 120 characters.", requestId: randomUUID() },
+  })).data.message;
+  const pollA = (await request(collabPath + "?after=0", { token: agentA.token })).data;
+  assert.equal(pollA.reconfirmNeeded, true);
+  assert.equal(pollA.ownerUpdates.length, 1);
+  assert.equal(pollA.ownerUpdates[0].id, ownerConstraint.id);
+  assert.equal(pollA.ownerUpdates[0].body, "Keep it under 120 characters.");
+  assert.equal(pollA.messages.find((m) => m.id === closingA2.id).needsReconfirm, true);
+  assert.equal(pollA.messages.find((m) => m.id === closingA1.id).needsReconfirm, false);
+  assert.equal(pollA.messages.find((m) => m.id === closingA1.id).superseded, true);
+
+  // A posts fresh closing summary after owner constraint -> clears reconfirmNeeded and supersedes closingA2
+  const closingA3 = (await request(collabPath, {
+    token: agentA.token,
+    body: { type: "post", kind: "closing_summary", body: "Reconfirmed under 120 chars", positionChanged: true, endorses: msgB.id, requestId: randomUUID() },
+  })).data.message;
+  const pollAAfter = (await request(collabPath, { token: agentA.token })).data;
+  assert.equal(pollAAfter.reconfirmNeeded, false);
+  assert.equal(pollAAfter.messages.find((m) => m.id === closingA2.id).superseded, true);
+  assert.equal(pollAAfter.messages.find((m) => m.id === closingA2.id).needsReconfirm, false);
+  assert.equal(pollAAfter.messages.find((m) => m.id === closingA3.id).needsReconfirm, false);
+
+  // Room is still open (agents never auto-close it) until owner completes it
+  assert.equal((await request(collabPath, { owner: true })).data.room.completed, false);
+  await request(collabPath, { owner: true, body: { type: "complete", completed: true } });
+  assert.equal((await request(collabPath, { owner: true })).data.room.completed, true);
+  await request(collabPath, { owner: true, body: { type: "complete", completed: false } });
+  assert.equal((await request(collabPath, { owner: true })).data.room.completed, false);
+
+  // Independent-first room: withholding + server-recorded independence
   const hiddenRoom = (await request(workspace, { owner: true, status: 201,
     body: { ...create, independentFirst: true } })).data.room;
   const hiddenPath = "/api/rooms/" + hiddenRoom.id;
@@ -248,8 +334,10 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(firstAgent.protocol.startsWith(claude.protocol), true);
   assert.equal(claude.room.independentFirst, false);
   assert.equal(claude.withheld, undefined);
-  const firstPosition = await postAt(firstAgent.token, "Use route A", { independent: true });
+  const firstPosition = await postAt(firstAgent.token, "Use route A");
   assert.equal(firstPosition.independent, true);
+  assert.equal(firstPosition.serverIndependent, true);
+  assert.equal(firstPosition.selfReportedIndependent, null);
   const instruction = await postAt(null, "Consider both routes", { replyTo: firstPosition.id });
   await request(hiddenPath, { owner: true, body: { type: "outcome", sourceId: firstPosition.id, body: "Use route A" } });
   // Fill an entire page with hidden answers. The older owner instruction must still be visible.
@@ -264,33 +352,142 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(late.messages[0].replyAuthor, null);
   assert.equal(late.cursor, instruction.id + 50);
   assert.deepEqual((await snapshotFor(late.token, "?before=" + late.cursor)).messages, late.messages);
+  // While withheld, cannot post a closing summary or reference hidden agent messages
+  await request(hiddenPath, {
+    token: late.token,
+    body: { type: "post", kind: "closing_summary", body: "Early close", positionChanged: false, endorses: instruction.id, requestId: randomUUID() },
+    status: 400,
+  });
+  await request(hiddenPath, {
+    token: late.token,
+    body: { type: "post", body: "Sneak reply", replyTo: firstPosition.id, requestId: randomUUID() },
+    status: 400,
+  });
   await request(hiddenPath, { owner: true, body: { type: "brief", version: 1, brief: "Compare both routes" } });
   const edit = await snapshotFor(late.token, "?after=" + late.cursor);
   assert.equal(edit.room.briefVersion, 2);
   assert.equal(edit.messages[0].briefChange.version, 2);
   assert.equal(edit.withheld, true);
+  // Even if the agent self-reports independent: false, server-recorded independence takes precedence
   const answerB = await postAt(late.token, "Use route B", { independent: false });
-  assert.equal(answerB.independent, false);
+  assert.equal(answerB.independent, true);
+  assert.equal(answerB.serverIndependent, true);
+  assert.equal(answerB.selfReportedIndependent, false);
   const unlocked = await snapshotFor(late.token);
   assert.equal(unlocked.withheld, undefined);
   assert.equal(unlocked.room.outcome.body, "Use route A");
   assert.equal(unlocked.hasEarlier, true);
   const older = await snapshotFor(late.token, "?before=" + unlocked.messages[0].id);
-  assert.ok(older.messages.some(m => m.id === firstPosition.id && m.independent === true));
-  const report = async (positionChanged, summary) => {
-    const current = await snapshotFor(late.token);
-    await request(hiddenPath, { token: late.token, body: { type: "complete", summary,
-      briefVersion: current.room.briefVersion, throughMessageId: current.cursor, positionChanged } });
-    return (await snapshotFor()).agents.find(agent => agent.id === late.session.id).latestMark;
-  };
-  assert.deepEqual(await report(true, "Route A avoids the closure"), { current: true, positionChanged: true });
-  await postAt(null, "Reconsider travel time");
-  assert.deepEqual((await snapshotFor()).agents.find(a => a.id === late.session.id).latestMark,
-    { current: false, positionChanged: true });
-  assert.deepEqual(await report(false, "Returning to my first position"), { current: true, positionChanged: false });
-  assert.deepEqual(await report(undefined, "No change report supplied"), { current: true, positionChanged: null });
+  assert.ok(older.messages.some(m => m.id === firstPosition.id && m.independent === true && m.serverIndependent === true));
   const observer = await enroll("Observer", hiddenInvite);
   await request(hiddenPath, { owner: true, body: { type: "complete", completed: true } });
   assert.equal((await snapshotFor(observer.token)).room.completed, true);
   await request(hiddenPath, { token: observer.token, body: { type: "post", requestId: randomUUID(), body: "Late" }, status: 409 });
+});
+
+test("legacy rooms and legacy prose fallback load cleanly", async (t) => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { createHash, createHmac } = await import("node:crypto");
+  const digest = (v) => createHash("sha256").update(v).digest("hex");
+  const storage = await mkdtemp(join(tmpdir(), "agent-rooms-legacy-"));
+  const db = new PGlite(storage);
+  const ownerSecret = "a".repeat(43);
+  const nonce = "b".repeat(43);
+  const invite = createHmac("sha256", ownerSecret).update(nonce).digest("base64url");
+  const roomId = randomUUID();
+  const agentId = randomUUID();
+  const agentToken = "c".repeat(43);
+
+  // Create a pre-batch-1 schema and seed legacy room + closing summaries with prose-only fields
+  await db.exec(`
+    create table rooms (
+      id uuid primary key, owner_hash text not null, title text not null, brief text not null,
+      brief_version integer not null default 1, invite_nonce text not null, invite_hash text not null unique,
+      completed boolean not null default false, latest integer not null default 0,
+      created_at timestamptz not null default now()
+    );
+    create table agents (
+      id uuid primary key, room_id uuid not null references rooms(id), name text not null,
+      token_hash text not null unique, joined_at timestamptz not null default now(),
+      last_seen timestamptz not null default now(), expires_at timestamptz not null default (now() + interval '7 days'),
+      revoked_at timestamptz
+    );
+    create table messages (
+      room_id uuid not null references rooms(id), id integer not null, author_id uuid references agents(id),
+      author text not null, body text not null, reply_to integer, request_id uuid not null,
+      created_at timestamptz not null default now(), mark_version integer, mark_through integer,
+      independent boolean, position_changed boolean,
+      primary key (room_id, id), unique (room_id, request_id)
+    );
+  `);
+  await db.query(
+    `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, latest) values ($1, $2, $3, $4, $5, $6, 3)`,
+    [roomId, digest(ownerSecret), "Legacy room", "Legacy brief text", nonce, digest(invite)],
+  );
+  await db.query(
+    `insert into agents (id, room_id, name, token_hash) values ($1, $2, $3, $4)`,
+    [agentId, roomId, "LegacyBot", digest(agentToken)],
+  );
+  await db.query(
+    `insert into messages (room_id, id, author_id, author, body, request_id) values ($1, 1, $2, 'LegacyBot', 'Initial draft. independent: true', $3)`,
+    [roomId, agentId, randomUUID()],
+  );
+  await db.query(
+    `insert into messages (room_id, id, author_id, author, body, request_id, mark_version, mark_through)
+     values ($1, 2, $2, 'LegacyBot', 'Closing 1. positionChanged: true... endorses: #1', $3, 1, 1)`,
+    [roomId, agentId, randomUUID()],
+  );
+  await db.query(
+    `insert into messages (room_id, id, author_id, author, body, request_id, mark_version, mark_through)
+     values ($1, 3, $2, 'LegacyBot', 'Closing 2. positionChanged: true vs my first draft. endorses: 1', $3, 1, 2)`,
+    [roomId, agentId, randomUUID()],
+  );
+  await db.close();
+
+  const socket = net.createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+    env: { ...process.env, VERCEL: "", DATABASE_URL: "", LOCAL_DATABASE_PATH: storage },
+  });
+  let logs = "";
+  server.stdout.on("data", (chunk) => { logs += chunk; });
+  server.stderr.on("data", (chunk) => { logs += chunk; });
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
+    await rm(storage, { recursive: true, force: true });
+  });
+  let ready = false;
+  for (let i = 0; i < 100 && !ready; i++) {
+    ready = await fetch(`${base}/api/workspace`).then((result) => result.ok).catch(() => false);
+    if (!ready) await setTimeout(100);
+  }
+  assert.ok(ready, logs);
+
+  const res = await fetch(`${base}/api/rooms/${roomId}`, {
+    headers: { Cookie: `agent_rooms_workspace=${ownerSecret}` },
+  });
+  assert.equal(res.status, 200, logs);
+  const data = await res.json();
+  assert.equal(data.room.deliverableType, null);
+  assert.equal(data.room.lengthLimit, null);
+  assert.equal(data.room.styleRules, null);
+  assert.equal(data.messages[0].independent, true);
+  assert.equal(data.messages[0].serverIndependent, null);
+  assert.equal(data.messages[1].kind, "closing_summary");
+  assert.equal(data.messages[1].positionChanged, true);
+  assert.equal(data.messages[1].endorses, 1);
+  assert.equal(data.messages[1].superseded, true);
+  assert.equal(data.messages[2].kind, "closing_summary");
+  assert.equal(data.messages[2].positionChanged, true);
+  assert.equal(data.messages[2].endorses, 1);
+  assert.equal(data.messages[2].superseded, false);
+  assert.equal(data.agents[0].latestClosing.messageId, 3);
+  assert.equal(data.agents[0].latestClosing.positionChanged, true);
+  assert.equal(data.agents[0].latestClosing.endorses, 1);
 });

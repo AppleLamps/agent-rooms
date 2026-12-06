@@ -7,7 +7,11 @@ type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: numbe
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
 type Position = { after?: number; before?: number };
 const completedSql = "completed";
-const isClosingSql = "(kind = 'closing_summary' or (kind is null and mark_version is not null))";
+const isClosingExpr = (alias = "") => {
+  const p = alias ? `${alias}.` : "";
+  return `(coalesce(${p}kind = 'closing_summary', false) or (${p}kind is null and ${p}mark_version is not null))`;
+};
+const isClosingSql = isClosingExpr();
 const roomColumns = `id, independent_first as "independentFirst", title, ${completedSql} as completed,
   false as "pendingClose",
   null::timestamptz as "pendingCloseDeadline", brief, brief_version as "briefVersion",
@@ -23,7 +27,7 @@ function messageColumnsSql(latestParam?: string) {
       where newer.room_id = messages.room_id
         and newer.author_id = messages.author_id
         and newer.id > messages.id${newerBound}
-        and (newer.kind = 'closing_summary' or (newer.kind is null and newer.mark_version is not null))
+        and ${isClosingExpr("newer")}
     )`;
   return `id, author, body,
     case when ${isClosingSql} then 'closing_summary' else 'message' end as kind,
@@ -179,7 +183,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
   const firstAgentCol = `(author_id is not null and not ${isClosingSql} and not exists (
     select 1 from messages earlier
     where earlier.room_id = messages.room_id and earlier.author_id = messages.author_id
-      and earlier.id < messages.id and not (earlier.kind = 'closing_summary' or (earlier.kind is null and earlier.mark_version is not null))
+      and earlier.id < messages.id and not ${isClosingExpr("earlier")}
   )) as "isFirstAgentMessage"`;
   const visibility = withheld ? "and author_id is null" : "";
   const { after, before } = position;
@@ -240,7 +244,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
         ) as "needsReconfirm"
        from messages m
        where m.room_id = $1 and m.author_id = $2 and m.id <= $3
-         and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+         and ${isClosingExpr("m")}
        order by m.id desc limit 1`,
       [id, actor.id, stored.latest],
     );
@@ -262,14 +266,14 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     feed.invite = inviteFor(actor.token, stored.inviteNonce);
     const agentRows = await query<Agent & { latestClosingBody: string | null }>(`select id, name, last_seen as "lastSeen",
       exists (select 1 from messages m where m.room_id = $1 and m.author_id = agents.id
-        and m.id <= $3 and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))) as answered,
+        and m.id <= $3 and not ${isClosingExpr("m")}) as answered,
       (select coalesce(m.server_independent, m.independent) from messages m
         where m.room_id = $1 and m.author_id = agents.id and m.id <= $3
-          and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+          and not ${isClosingExpr("m")}
         order by m.id asc limit 1) as independent,
       (select m.server_independent from messages m
         where m.room_id = $1 and m.author_id = agents.id and m.id <= $3
-          and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+          and not ${isClosingExpr("m")}
         order by m.id asc limit 1) as "serverIndependent",
       (select jsonb_build_object(
         'messageId', m.id,
@@ -287,10 +291,10 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
         ) and coalesce(m.mark_version = $2 and not exists (select 1 from messages later
           where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null), true))
        from messages m where m.room_id = $1 and m.author_id = agents.id
-         and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+         and ${isClosingExpr("m")}
          and m.id <= $3 order by m.id desc limit 1) as "latestClosing",
       (select m.body from messages m where m.room_id = $1 and m.author_id = agents.id
-         and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
+         and ${isClosingExpr("m")}
          and m.id <= $3 order by m.id desc limit 1) as "latestClosingBody",
       revoked_at is null and expires_at > now() and last_seen > now() - interval '45 seconds' as online,
       case
@@ -371,7 +375,9 @@ export function useRoom(
         const deliverableType = action.deliverableType === undefined ? room.deliverableType : action.deliverableType;
         const lengthLimit = action.lengthLimit === undefined ? room.lengthLimit : action.lengthLimit;
         const styleRules = action.styleRules === undefined ? room.styleRules : action.styleRules;
-        const sameLimit = JSON.stringify(lengthLimit) === JSON.stringify(room.lengthLimit);
+        const sameLimit = (lengthLimit === null && room.lengthLimit === null) ||
+          (lengthLimit !== null && room.lengthLimit !== null &&
+            lengthLimit.value === room.lengthLimit.value && lengthLimit.unit === room.lengthLimit.unit);
         if (action.brief === room.brief && deliverableType === room.deliverableType && sameLimit && styleRules === room.styleRules) {
           return { brief: room.brief, briefVersion: room.briefVersion, deliverableType, lengthLimit, styleRules };
         }
