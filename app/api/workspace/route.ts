@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { browserWrite, cookieName, field, input, json, optionalBoolean, ownerToken, respond, secret } from "@/lib/http";
+import { browserWrite, cookieName, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, ownerToken, respond, secret } from "@/lib/http";
 import { createRoom, listRooms } from "@/lib/rooms";
 
 export async function GET(request: NextRequest) {
@@ -17,8 +17,18 @@ export async function POST(request: NextRequest) {
     const network = process.env.VERCEL
       ? request.headers.get("x-vercel-forwarded-for") ?? "unknown"
       : "local";
-    const room = await createRoom(owner, network, field(body.title, "Room name", 80), field(body.brief, "Room brief", 8000),
-      optionalBoolean(body.independentFirst, "independentFirst"));
+    const room = await createRoom(
+      owner,
+      network,
+      field(body.title, "Room name", 80),
+      field(body.brief, "Room brief", 8000),
+      optionalBoolean(body.independentFirst, "independentFirst"),
+      {
+        deliverableType: optionalField(body.deliverableType, "Deliverable type", 120) ?? null,
+        lengthLimit: optionalLengthLimit(body.lengthLimit) ?? null,
+        styleRules: optionalField(body.styleRules, "Style rules", 2000) ?? null,
+      },
+    );
     const response = json({ room }, 201);
     response.cookies.set(cookieName, owner, {
       httpOnly: true, secure: Boolean(process.env.VERCEL) || request.nextUrl.protocol === "https:",

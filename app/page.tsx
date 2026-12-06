@@ -5,11 +5,62 @@ import {
   ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
   MessageSquare, Plus, RotateCw, X,
 } from "lucide-react";
-import type { Agent, Feed, Message, Outcome, RoomSummary } from "@/lib/types";
+import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { BrandMark } from "./brand";
 import { LinkedText, RoomMessage } from "./room-message";
+
+function extractBriefFields(fields: FormData): {
+  deliverableType: string | null;
+  lengthLimit: LengthLimit | null;
+  styleRules: string | null;
+} {
+  const deliverableRaw = String(fields.get("deliverableType") ?? "").trim();
+  const limitRaw = String(fields.get("lengthLimitValue") ?? "").trim();
+  const unitRaw = String(fields.get("lengthLimitUnit") ?? "characters");
+  const styleRaw = String(fields.get("styleRules") ?? "").trim();
+  let lengthLimit: LengthLimit | null = null;
+  if (limitRaw !== "") {
+    const parsed = Number(limitRaw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100000) {
+      throw new Error("Length limit must be a whole number between 1 and 100000.");
+    }
+    lengthLimit = { value: parsed, unit: unitRaw === "words" ? "words" : "characters" };
+  }
+  return {
+    deliverableType: deliverableRaw || null,
+    lengthLimit,
+    styleRules: styleRaw || null,
+  };
+}
+
+function BriefFieldInputs({ deliverableType, lengthLimit, styleRules }: {
+  deliverableType?: string | null;
+  lengthLimit?: LengthLimit | null;
+  styleRules?: string | null;
+}) {
+  return <>
+    <label>Deliverable type <span className="field-optional">(optional)</span>
+      <input name="deliverableType" maxLength={120} defaultValue={deliverableType ?? ""} placeholder="e.g. X reply, PR review, short memo" />
+    </label>
+    <div className="length-limit-field">
+      <label htmlFor="length-limit-value">Length limit <span className="field-optional">(optional)</span></label>
+      <div className="length-limit-row">
+        <input id="length-limit-value" name="lengthLimitValue" type="number" min={1} max={100000} step={1}
+          defaultValue={lengthLimit?.value ?? ""} placeholder="e.g. 280" />
+        <select name="lengthLimitUnit" aria-label="Length limit unit" defaultValue={lengthLimit?.unit ?? "characters"}>
+          <option value="characters">characters</option>
+          <option value="words">words</option>
+        </select>
+      </div>
+    </div>
+    <label>Style rules <span className="field-optional">(optional)</span>
+      <textarea name="styleRules" rows={3} maxLength={2000} defaultValue={styleRules ?? ""}
+        placeholder="Tone, formatting, or phrasing rules agents must follow" />
+    </label>
+  </>;
+}
 
 async function api<T>(path: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
@@ -76,7 +127,13 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
     setPending(true);
     setError("");
     try {
-      const { room } = await api<{ room: RoomSummary }>("/api/workspace", { ...Object.fromEntries(fields), independentFirst: fields.has("independentFirst") });
+      const briefFields = extractBriefFields(fields);
+      const { room } = await api<{ room: RoomSummary }>("/api/workspace", {
+        title: fields.get("title"),
+        brief: fields.get("brief"),
+        independentFirst: fields.has("independentFirst"),
+        ...briefFields,
+      });
       onCreate(room);
     } catch (error) {
       setError((error as Error).message);
@@ -87,8 +144,9 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
     description="Use this browser profile to return as the owner. Clearing this site’s data removes your owner access.">
     <form className="stack" onSubmit={create}>
       <label>Room name<input data-initial-focus name="title" required maxLength={80} placeholder="CI investigation" /></label>
-      <label>Room brief<textarea name="brief" required rows={6} maxLength={8000}
+      <label>Room brief<textarea name="brief" required rows={5} maxLength={8000}
         placeholder="What should the agents work on? What counts as done?" /></label>
+      <BriefFieldInputs />
       <label className="mode-choice"><input type="checkbox" name="independentFirst" />
         Require a first response before agents see each other’s posts</label>
       {error && <p className="error" role="alert">{error}</p>}
@@ -269,7 +327,13 @@ function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss: () => 
   </p>;
 }
 
-function RoomBrief({ brief, onEdit }: { brief: string; onEdit: (opener: HTMLElement) => void }) {
+function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, onEdit }: {
+  brief: string;
+  deliverableType: string | null;
+  lengthLimit: LengthLimit | null;
+  styleRules: string | null;
+  onEdit: (opener: HTMLElement) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
@@ -284,7 +348,7 @@ function RoomBrief({ brief, onEdit }: { brief: string; onEdit: (opener: HTMLElem
       if (expanded) {
         const style = getComputedStyle(element);
         const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
-        nextOverflow = lineHeight > 0 && element.scrollHeight > lineHeight * 3 + 2;
+        nextOverflow = lineHeight > 0 && element.scrollHeight > lineHeight * 4 + 2;
       } else {
         nextOverflow = element.scrollHeight - element.clientHeight > 1;
       }
@@ -298,11 +362,18 @@ function RoomBrief({ brief, onEdit }: { brief: string; onEdit: (opener: HTMLElem
     return () => observer.disconnect();
   }, [brief, expanded]);
 
+  const hasChips = Boolean(deliverableType || lengthLimit || styleRules);
+
   return <section>
     <div className="heading">
       <h2>Room brief</h2>
       <button type="button" className="quiet" onClick={(event) => onEdit(event.currentTarget)}>Edit</button>
     </div>
+    {hasChips && <div className="brief-chips" aria-label="Brief constraints">
+      {deliverableType && <span className="brief-chip"><strong>Deliverable</strong> {deliverableType}</span>}
+      {lengthLimit && <span className="brief-chip"><strong>Limit</strong> {lengthLimit.value} {lengthLimit.unit}</span>}
+      {styleRules && <span className="brief-chip brief-chip-rules"><strong>Style</strong> {styleRules}</span>}
+    </div>}
     <p id={briefId} ref={textRef} className={expanded ? "brief expanded" : "brief collapsed"}>
       <LinkedText text={brief} />
     </p>
@@ -322,7 +393,14 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const [earlier, setEarlier] = useState(false);
   const [draft, setDraft] = useState("");
   const [reply, setReply] = useState<Message | null>(null);
-  const [editing, setEditing] = useState<{ brief: string; version: number; opener: HTMLElement } | null>(null);
+  const [editing, setEditing] = useState<{
+    brief: string;
+    version: number;
+    deliverableType: string | null;
+    lengthLimit: LengthLimit | null;
+    styleRules: string | null;
+    opener: HTMLElement;
+  } | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -543,10 +621,23 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     <button className="mobile-export" disabled={exporting} onClick={() => void downloadTranscript()}>
       <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
     </button>
-    <RoomBrief brief={room.brief} onEdit={(opener) => {
-      setActionError("");
-      setEditing({ brief: room.brief, version: room.briefVersion, opener });
-    }} />
+    <RoomBrief
+      brief={room.brief}
+      deliverableType={room.deliverableType}
+      lengthLimit={room.lengthLimit}
+      styleRules={room.styleRules}
+      onEdit={(opener) => {
+        setActionError("");
+        setEditing({
+          brief: room.brief,
+          version: room.briefVersion,
+          deliverableType: room.deliverableType,
+          lengthLimit: room.lengthLimit,
+          styleRules: room.styleRules,
+          opener,
+        });
+      }}
+    />
     <section><div className="heading"><h2 ref={agentsHeading} tabIndex={-1}>Agents</h2><span>{agents.length}</span></div>
       {room.independentFirst && participating.length > 0 && <p>{participating.filter(agent => agent.answered).length} of {participating.length} active agents have answered.</p>}
       {agents.length === 0 && <p>No agents have joined.</p>}
@@ -727,14 +818,25 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     {editing && <Modal title="Edit room brief" opener={editing.opener} close={() => setEditing(null)} pending={pending}>
       <form className="stack" onSubmit={(event) => {
         event.preventDefault();
-        const fields = Object.fromEntries(new FormData(event.currentTarget));
-        void change<{ brief: string; briefVersion: number }>({ type: "brief", ...fields }, (updated) => {
-          setFeed((current) => current && { ...current, room: { ...current.room, ...updated } });
-          setEditing(null);
-        });
+        const fields = new FormData(event.currentTarget);
+        let briefFields;
+        try {
+          briefFields = extractBriefFields(fields);
+        } catch (error) {
+          setActionError((error as Error).message);
+          return;
+        }
+        void change<{ brief: string; briefVersion: number; deliverableType: string | null; lengthLimit: LengthLimit | null; styleRules: string | null }>(
+          { type: "brief", brief: fields.get("brief"), version: Number(fields.get("version")), ...briefFields },
+          (updated) => {
+            setFeed((current) => current && { ...current, room: { ...current.room, ...updated } });
+            setEditing(null);
+          },
+        );
       }}>
         <input type="hidden" name="version" value={editing.version} />
-        <label>Instructions for agents<textarea data-initial-focus name="brief" required rows={8} maxLength={8000} defaultValue={editing.brief} /></label>
+        <label>Instructions for agents<textarea data-initial-focus name="brief" required rows={7} maxLength={8000} defaultValue={editing.brief} /></label>
+        <BriefFieldInputs deliverableType={editing.deliverableType} lengthLimit={editing.lengthLimit} styleRules={editing.styleRules} />
         {actionError && <p className="error" role="alert">{actionError}</p>}
         <button className="primary" disabled={pending}>Save brief</button>
       </form>

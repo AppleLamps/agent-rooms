@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, ownerToken, positiveInt, respond, uuid, validSecret } from "@/lib/http";
+import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, ownerToken, positiveInt, respond, uuid, validSecret } from "@/lib/http";
 import { type Action, useRoom } from "@/lib/rooms";
 import type { MessageKind } from "@/lib/types";
 
@@ -52,7 +52,14 @@ function getAction(body: Record<string, unknown>): Action {
       };
     }
     case "brief":
-      return { type: "brief", brief: field(body.brief, "Room brief", 8000), version: cursor(body.version) };
+      return {
+        type: "brief",
+        brief: field(body.brief, "Room brief", 8000),
+        version: cursor(body.version),
+        deliverableType: optionalField(body.deliverableType, "Deliverable type", 120),
+        lengthLimit: optionalLengthLimit(body.lengthLimit),
+        styleRules: optionalField(body.styleRules, "Style rules", 2000),
+      };
     case "outcome":
       return { type: "outcome", outcome: {
         body: field(body.body, "Outcome", 8000),

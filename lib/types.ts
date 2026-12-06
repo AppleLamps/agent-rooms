@@ -1,7 +1,21 @@
 export type RoomSummary = { id: string; title: string; completed: boolean };
 export type Outcome = { body: string; unresolved: string; sourceId: number };
 export type BriefChange = { before: string; after: string; version: number };
-export type Room = RoomSummary & { independentFirst: boolean; pendingClose: boolean; pendingCloseDeadline: string | null; brief: string; briefVersion: number; outcomeBriefVersion: number | null; outcomeFromEarlierBrief: boolean; outcome: Outcome | null };
+export type LengthLimitUnit = "characters" | "words";
+export type LengthLimit = { value: number; unit: LengthLimitUnit };
+export type Room = RoomSummary & {
+  independentFirst: boolean;
+  pendingClose: boolean;
+  pendingCloseDeadline: string | null;
+  brief: string;
+  briefVersion: number;
+  deliverableType: string | null;
+  lengthLimit: LengthLimit | null;
+  styleRules: string | null;
+  outcomeBriefVersion: number | null;
+  outcomeFromEarlierBrief: boolean;
+  outcome: Outcome | null;
+};
 export type OwnerUpdate = {
   id: number;
   body: string;

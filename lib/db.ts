@@ -54,6 +54,9 @@ const schema = `
   alter table messages add column if not exists kind text;
   alter table messages add column if not exists endorses integer;
   alter table messages add column if not exists server_independent boolean;
+  alter table rooms add column if not exists deliverable_type text;
+  alter table rooms add column if not exists length_limit jsonb;
+  alter table rooms add column if not exists style_rules text;
   create index if not exists messages_by_participant on messages (room_id, author_id, id desc);
   alter table rooms add column if not exists outcome_version integer;
   update rooms r set outcome_version = coalesce((

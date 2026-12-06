@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
-import type { Agent, Feed, Message, MessageKind, Outcome, OwnerUpdate, Room, RoomSummary } from "./types";
+import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
@@ -13,6 +13,7 @@ const isClosingSql = "(kind = 'closing_summary' or (kind is null and mark_versio
 const roomColumns = `id, independent_first as "independentFirst", title, ${completedSql} as completed,
   coalesce(${pendingSql}, false) as "pendingClose",
   case when ${pendingSql} then close_deadline end as "pendingCloseDeadline", brief, brief_version as "briefVersion",
+  deliverable_type as "deliverableType", length_limit as "lengthLimit", style_rules as "styleRules",
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
@@ -86,7 +87,14 @@ export async function listRooms(owner: string) {
     `select id, title, ${completedSql} as completed from rooms where owner_hash = $1 order by created_at desc`, [digest(owner)]));
 }
 
-export async function createRoom(owner: string, network: string, title: string, brief: string, independentFirst = false) {
+export async function createRoom(
+  owner: string,
+  network: string,
+  title: string,
+  brief: string,
+  independentFirst = false,
+  fields: { deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null } = {},
+) {
   return transaction(async (query) => {
     const subject = digest(network);
     const [limit] = await query<{ count: number }>(`
@@ -101,9 +109,16 @@ export async function createRoom(owner: string, network: string, title: string, 
 
     const id = randomUUID();
     const nonce = secret();
-    await query(`insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first)
-      values ($1, $2, $3, $4, $5, $6, $7)`, [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce)), independentFirst]);
-    return { id, title, completed: false, independentFirst };
+    const deliverableType = fields.deliverableType ?? null;
+    const lengthLimit = fields.lengthLimit ?? null;
+    const styleRules = fields.styleRules ?? null;
+    await query(
+      `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first, deliverable_type, length_limit, style_rules)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce)), independentFirst,
+        deliverableType, lengthLimit ? JSON.stringify(lengthLimit) : null, styleRules],
+    );
+    return { id, title, completed: false, independentFirst, deliverableType, lengthLimit, styleRules };
   });
 }
 
@@ -147,11 +162,11 @@ export async function joinRoom(invite: string, name: string) {
 }
 
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
-  const { id, title, completed, brief, briefVersion, independentFirst, pendingClose, pendingCloseDeadline } = stored;
+  const { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, independentFirst, pendingClose, pendingCloseDeadline } = stored;
   const withheld = independentFirst && actor.role === "agent" && !(await query(
     `select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and not ${isClosingSql} limit 1`,
     [id, actor.id, stored.latest])).length;
-  const room = { id, title, completed, brief, briefVersion, independentFirst, pendingClose, pendingCloseDeadline,
+  const room = { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, independentFirst, pendingClose, pendingCloseDeadline,
     outcomeBriefVersion: withheld ? null : stored.outcomeBriefVersion,
     outcomeFromEarlierBrief: !withheld && stored.outcomeFromEarlierBrief,
     outcome: withheld ? null : stored.outcome };
@@ -302,7 +317,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
 
 export type Action =
   | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; body: string; replyTo: number | null; requestId: string }
-  | { type: "brief"; brief: string; version: number }
+  | { type: "brief"; brief: string; version: number; deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null }
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
   | { type: "mark"; positionChanged?: boolean; briefVersion: number; throughMessageId: number; summary: string }
@@ -352,15 +367,24 @@ export function useRoom(
     switch (action.type) {
       case "brief": {
         if (action.version !== room.briefVersion) throw new ApiError(409, "The brief changed. Reload the latest version and try again.");
-        if (action.brief === room.brief) return { brief: room.brief, briefVersion: room.briefVersion };
+        const deliverableType = action.deliverableType === undefined ? room.deliverableType : action.deliverableType;
+        const lengthLimit = action.lengthLimit === undefined ? room.lengthLimit : action.lengthLimit;
+        const styleRules = action.styleRules === undefined ? room.styleRules : action.styleRules;
+        const sameLimit = JSON.stringify(lengthLimit) === JSON.stringify(room.lengthLimit);
+        if (action.brief === room.brief && deliverableType === room.deliverableType && sameLimit && styleRules === room.styleRules) {
+          return { brief: room.brief, briefVersion: room.briefVersion, deliverableType, lengthLimit, styleRules };
+        }
         const version = room.briefVersion + 1;
         const messageId = room.latest + 1;
         const change = JSON.stringify({ before: room.brief, after: action.brief, version });
         await query(`insert into messages (room_id, id, author, body, request_id, brief_change)
           values ($1, $2, 'Room owner', 'Brief updated', $3, $4)`, [id, messageId, randomUUID(), change]);
-        await query(`update rooms set brief = $2, brief_version = $3, latest = $4, close_deadline = null, completed = $5 where id = $1`,
-          [id, action.brief, version, messageId, room.completed]);
-        return { brief: action.brief, briefVersion: version };
+        await query(
+          `update rooms set brief = $2, brief_version = $3, deliverable_type = $4, length_limit = $5, style_rules = $6,
+            latest = $7, close_deadline = null, completed = $8 where id = $1`,
+          [id, action.brief, version, deliverableType, lengthLimit ? JSON.stringify(lengthLimit) : null, styleRules, messageId, room.completed],
+        );
+        return { brief: action.brief, briefVersion: version, deliverableType, lengthLimit, styleRules };
       }
       case "outcome": {
         const source = await findMessage(query, id, action.outcome.sourceId);

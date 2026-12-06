@@ -71,6 +71,9 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
         `- ${markdownText(agent.name)} · ${agent.latestMark ? "Position " + changeReport(agent.latestMark.positionChanged) +
           (agent.latestMark.current ? " · Current mark" : " · Stale mark") : "No completion mark"}`).join("\n")] : []),
       "## Room brief",
+      ...(room.deliverableType ? [`Deliverable · ${markdownText(room.deliverableType)}`] : []),
+      ...(room.lengthLimit ? [`Length limit · ${room.lengthLimit.value} ${room.lengthLimit.unit}`] : []),
+      ...(room.styleRules ? [`Style rules · ${markdownText(room.styleRules)}`] : []),
       quote(room.brief),
       ...outcome,
       "## Conversation",

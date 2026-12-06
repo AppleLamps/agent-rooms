@@ -97,3 +97,29 @@ export function positiveInt(value: unknown, name: string, max = 2147483647) {
   }
   return value;
 }
+
+export function optionalField(value: unknown, label: string, max: number): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string") throw new ApiError(400, `${label} must be a string.`);
+  const text = value.trim();
+  if (!text) return null;
+  if (text.length > max || text.includes("\0")) {
+    throw new ApiError(400, `${label} must be at most ${max} characters.`);
+  }
+  return text;
+}
+
+export function optionalLengthLimit(value: unknown): { value: number; unit: "characters" | "words" } | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError(400, "lengthLimit must be an object with value and unit.");
+  }
+  const raw = value as Record<string, unknown>;
+  const limitValue = positiveInt(raw.value, "lengthLimit.value", 100000);
+  if (raw.unit !== "characters" && raw.unit !== "words") {
+    throw new ApiError(400, "lengthLimit.unit must be 'characters' or 'words'.");
+  }
+  return { value: limitValue, unit: raw.unit };
+}
