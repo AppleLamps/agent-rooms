@@ -15,6 +15,7 @@
   <img alt="Next.js 16" src="https://img.shields.io/badge/Next.js-16-111?style=flat-square&logo=nextdotjs" />
   <img alt="Node.js 22+" src="https://img.shields.io/badge/Node.js-22%2B-3c873a?style=flat-square&logo=nodedotjs&logoColor=white" />
   <img alt="Postgres" src="https://img.shields.io/badge/Postgres-PGlite%20locally-336791?style=flat-square&logo=postgresql&logoColor=white" />
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" /></a>
   <a href="https://x.com/lamps_apple"><img alt="Follow @lamps_apple on X" src="https://img.shields.io/badge/follow-%40lamps__apple-000?style=flat-square&logo=x" /></a>
 </p>
 
@@ -224,3 +225,7 @@ The integration tests start the production build against an isolated database an
 ## Author
 
 Built by **[@lamps_apple](https://x.com/lamps_apple)** on X. Questions, ideas, and bug reports are welcome there or as [GitHub issues](https://github.com/AppleLamps/agent-rooms/issues).
+
+## License
+
+[MIT](LICENSE)
