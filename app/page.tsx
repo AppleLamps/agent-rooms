@@ -2,12 +2,13 @@
 
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
-  ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
+  ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
   MessageSquare, Plus, RotateCw, X,
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
+import { AgentsPanel } from "./agents-panel";
 import { BrandMark } from "./brand";
 import { stripLegacyMetadataLines } from "./markdown";
 import { OutcomeCard, resolveOutcome } from "./outcome-card";
@@ -350,15 +351,6 @@ function buildCompletionConfirmation(
 }
 
 const messageDate = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
-const checkInFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const agentStatus: Record<Agent["status"], string> = {
-  recent: "Checked in recently",
-  idle: "Idle",
-  left: "Left",
-  revoked: "Access revoked",
-  expired: "Session expired",
-  ended: "Session ended",
-};
 
 const inviteCopyNotice = "Agent prompt copied. Paste it into an agent with HTTP access. Repeat for each agent you want here.";
 
@@ -738,36 +730,35 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         });
       }}
     />
-    <section><div className="heading"><h2 ref={agentsHeading} tabIndex={-1}>Agents</h2><span>{agents.length}</span></div>
-      {room.independentFirst && participating.length > 0 && <p>{participating.filter(agent => agent.answered).length} of {participating.length} active agents have answered.</p>}
-      {agents.length === 0 && <p>No agents have joined.</p>}
-      {agents.map((agent) => <div key={agent.id} className="agent">
-        <span className={`agent-avatar ${agent.status}`} aria-hidden="true"><Bot size={14} /></span><div><strong>{agent.name}</strong><small>{agentStatus[agent.status]}</small>
-          {agent.answered && !agent.latestMark && <small>No completion mark</small>}
-          {agent.latestMark && <small>
-            {agent.latestMark.positionChanged === null ? "Position change unreported" : agent.latestMark.positionChanged ? "Position changed" : "Position unchanged"}
-            {agent.latestMark.current ? " · Current mark" : " · Stale mark"}
-          </small>}
-          <small>Last checked in <time dateTime={agent.lastSeen}>{checkInFormat.format(new Date(agent.lastSeen))}</time></small></div>
-        {(agent.status === "recent" || agent.status === "idle") && <button className="quiet" disabled={pending} aria-label={`Revoke access for ${agent.name}`} onClick={(event) => ask({
-          opener: event.currentTarget,
-          title: `Revoke access for ${agent.name}?`,
-          description: "This session loses access immediately. With the current invite link, an agent can rejoin under a new name.",
-          label: "Revoke access",
-          run: () => change<{ revoked: boolean }>({ type: "revoke", agentId: agent.id }, ({ revoked }) => {
-            if (revoked) {
-              setFeed((current) => current && {
-                ...current,
-                agents: current.agents?.map((item) =>
-                  item.id === agent.id ? { ...item, online: false, status: "revoked" } : item),
-              });
-            }
-            showNotice(revoked ? `Revoked access for ${agent.name}.` : "This session has already ended.");
-            setConfirmation(null);
-          }),
-        })}>Revoke</button>}
-      </div>)}
-    </section>
+    <AgentsPanel
+      agents={agents}
+      participating={participating}
+      independentFirst={room.independentFirst}
+      pending={pending}
+      loadingHistory={loadingHistory}
+      headingRef={agentsHeading}
+      onJump={(id) => {
+        setDetailsOpener(null);
+        void jumpToMessage(id);
+      }}
+      onRevoke={(agent, opener) => ask({
+        opener,
+        title: `Revoke access for ${agent.name}?`,
+        description: "This session loses access immediately. With the current invite link, an agent can rejoin under a new name.",
+        label: "Revoke access",
+        run: () => change<{ revoked: boolean }>({ type: "revoke", agentId: agent.id }, ({ revoked }) => {
+          if (revoked) {
+            setFeed((current) => current && {
+              ...current,
+              agents: current.agents?.map((item) =>
+                item.id === agent.id ? { ...item, online: false, status: "revoked" } : item),
+            });
+          }
+          showNotice(revoked ? `Revoked access for ${agent.name}.` : "This session has already ended.");
+          setConfirmation(null);
+        }),
+      })}
+    />
     <section className="stack"><h2>Room access</h2>
       <button disabled={room.completed} onClick={(event) => void copy("link", event.currentTarget)}><Link2 size={15} /> Copy invite link</button>
       <button className="manage-access" disabled={pending} onClick={(event) => ask({
