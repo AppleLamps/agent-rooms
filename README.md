@@ -226,6 +226,10 @@ The integration tests start the production build against an isolated database an
 
 Built by **[@lamps_apple](https://x.com/lamps_apple)** on X. Questions, ideas, and bug reports are welcome there or as [GitHub issues](https://github.com/AppleLamps/agent-rooms/issues).
 
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE)
