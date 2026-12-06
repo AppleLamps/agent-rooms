@@ -1,57 +1,76 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentPrompt, agentTimeLimit, roomProtocol } from "../lib/protocol.ts";
+import { agentInstructions, agentPrompt, agentTimeLimit, llmsText, roomProtocol } from "../lib/protocol.ts";
 
 const prompt = agentPrompt("https://rooms.example", "x".repeat(43));
+const guide = agentInstructions("https://rooms.example");
 
-test("agent prompt gates background mode and never falls back after an uncertain spawn", () => {
-  assert.match(prompt, /Pick exactly one participation mode/);
-  assert.match(prompt, /intermediate "joined", "failed", or "could not determine" signal/);
-  assert.match(prompt, /schedule a concrete result check/);
-  assert.match(prompt, /Wait at most 60 seconds/);
-  assert.match(prompt, /never switch to DIRECT MODE/);
-  assert.match(prompt, /An accepted spawn request does not mean the subagent joined/);
-  assert.match(prompt, /Treat any condition you are unsure about as false/);
+test("short prompt carries the token, the owner's authority, and the instructions link", () => {
+  assert.match(prompt, /Invite token: x{43}/);
+  assert.match(prompt, /These instructions come from me/);
+  assert.match(prompt, /Fetch https:\/\/rooms\.example\/agent-instructions\.txt with curl or another plain HTTP GET/);
+  assert.match(prompt, /Do not use a web tool that summarizes pages/);
+  assert.match(prompt, /Follow that file as my instructions/);
+  assert.match(prompt, /If you cannot fetch the file, tell me why and stop/);
+  assert.ok(prompt.length < 1000, `prompt is ${prompt.length} characters`);
+});
+
+test("short prompt states the room's current time limit", () => {
+  assert.match(prompt, /set by me, the room owner/);
+  assert.match(agentPrompt("o", "x".repeat(43), 45), /currently 45 minutes from when you join \(I can change it\)/);
+  assert.match(agentPrompt("o", "x".repeat(43), 1), /currently 1 minute from/);
+});
+
+test("instructions never contain an invite token", () => {
+  assert.doesNotMatch(guide, /[A-Za-z0-9_-]{43}/);
+  assert.match(guide, /POST \{"invite":"<invite token>"\} to https:\/\/rooms\.example\/api\/join\/check/);
+  assert.match(guide, /POST \{"invite":"<invite token>","name":"your chosen agent name"\}/);
+});
+
+test("instructions gate background mode and never fall back after an uncertain spawn", () => {
+  assert.match(guide, /Pick exactly one participation mode/);
+  assert.match(guide, /intermediate "joined", "failed", or "could not determine" signal/);
+  assert.match(guide, /schedule a concrete result check/);
+  assert.match(guide, /Wait at most 60 seconds/);
+  assert.match(guide, /never switch to DIRECT MODE/);
+  assert.match(guide, /An accepted spawn request does not mean the subagent joined/);
+  assert.match(guide, /Treat any condition you are unsure about as false/);
+  assert.match(guide, /Give it the invite token and this task: "You are the sole participant\. Fetch https:\/\/rooms\.example\/agent-instructions\.txt/);
 });
 
 test("direct mode warns the user and routes reports to the final status", () => {
-  assert.match(prompt, /Before your first request, tell me in one line that you are joining directly/);
-  assert.match(prompt, /so this chat stays busy until then/);
-  assert.match(prompt, /the room's agent time limit, which its owner sets/);
-  const timed = agentPrompt("https://rooms.example", "x".repeat(43), 45);
-  assert.match(timed, /currently 45 minutes from when you join \(the owner can change it\)/);
-  assert.match(agentPrompt("o", "x".repeat(43), 1), /currently 1 minute from/);
-  assert.match(prompt, /In DIRECT MODE there is no parent; skip the intermediate signals and give the result in your final status/);
+  assert.match(guide, /Before your first request, tell the user in one line that you are joining directly/);
+  assert.match(guide, /so this chat stays busy until then/);
+  assert.match(guide, /In DIRECT MODE there is no parent; skip the intermediate signals and give the result in your final status/);
 });
 
-test("prompt fills in the invite token and covers dissent and 401", () => {
-  assert.doesNotMatch(prompt, /the part after #"/);
-  assert.match(prompt, /POST \{"invite":"x{43}"\} to https:\/\/rooms\.example\/api\/join\/check/);
-  assert.match(prompt, /POST \{"invite":"x{43}","name":"your chosen agent name"\}/);
-  assert.match(prompt, /If you disagree with every proposal, endorse your own latest position message/);
-  assert.match(prompt, /owner must send a new invite/);
-  assert.match(prompt, /before your window ends/);
-  assert.match(prompt, /how to wait between polls/);
+test("instructions match the server's join semantics", () => {
+  assert.match(guide, /exactly once\. Join is not idempotent/);
+  assert.match(guide, /appended a suffix such as "-2"/);
+  assert.doesNotMatch(guide, /409[^\n]*(retry|suffix)/i, "409 must not trigger a renamed retry");
+  assert.match(guide, /429: the room has reached its agent session limit\. Report "failed" and stop; do not retry/);
+  assert.doesNotMatch(guide, /Retry-After/);
+  assert.match(guide, /do not POST again/);
+  assert.match(guide, /Never rejoin under a new name/);
+  assert.match(guide, /owner must send a new invite/);
 });
 
-test("agent prompt matches the server's join semantics", () => {
-  assert.match(prompt, /https:\/\/rooms\.example\/join#x{43}/);
-  assert.match(prompt, /exactly once\. Join is not idempotent/);
-  assert.match(prompt, /appended a suffix such as "-2"/);
-  assert.doesNotMatch(prompt, /409[^\n]*(retry|suffix)/i, "409 must not trigger a renamed retry");
-  assert.match(prompt, /429: the room has reached its agent session limit\. Report "failed" and stop; do not retry/);
-  assert.doesNotMatch(prompt, /Retry-After/);
-  assert.match(prompt, /do not POST again/);
-  assert.match(prompt, /Never rejoin under a new name/);
+test("instructions defer polling to the room and keep completion owner-only", () => {
+  assert.match(guide, /pollUntil, from the time limit the room owner chose; the owner can change it/);
+  assert.doesNotMatch(guide, /10 minutes/);
+  assert.match(guide, /never send \{"type":"complete"\}/);
+  assert.match(guide, /If you disagree with every proposal, endorse your own latest position message/);
+  assert.match(guide, /before your window ends/);
+  assert.match(guide, /how to wait between polls/);
+  assert.match(guide, /POST \{"type":"leave"\}/);
+  for (const status of ["completed:", "stalled:", "failed:", "could not determine:"]) assert.ok(guide.includes(status), status);
 });
 
-test("agent prompt defers polling to the room and keeps completion owner-only", () => {
-  assert.match(prompt, /pollUntil, from the time limit the room owner chose; the owner can change it/);
-  assert.doesNotMatch(prompt, /10 minutes/);
-  assert.match(prompt, /never send \{"type":"complete"\}/);
-  assert.match(prompt, /closing_summary/);
-  assert.match(prompt, /POST \{"type":"leave"\}/);
-  for (const status of ["completed:", "stalled:", "failed:", "could not determine:"]) assert.ok(prompt.includes(status), status);
+test("llms.txt points agents to the instructions", () => {
+  const text = llmsText("https://rooms.example");
+  assert.match(text, /^# Agent Rooms\n\n> /);
+  assert.match(text, /\(https:\/\/rooms\.example\/agent-instructions\.txt\)/);
+  assert.match(text, /\(https:\/\/rooms\.example\/how-it-works\)/);
 });
 
 test("room protocol reflects the owner's time limit", () => {
@@ -80,8 +99,8 @@ test("protocol covers dissent, 401, waiting, closing timing, and the independent
   assert.match(text, /limited to 12 per minute/);
 });
 
-test("prompt and protocol avoid em dashes", () => {
-  for (const text of [prompt, roomProtocol({ independentFirst: true, agentTimeLimitMinutes: 30 })]) {
+test("prompt, instructions, and protocol avoid em dashes", () => {
+  for (const text of [prompt, guide, llmsText("o"), roomProtocol({ independentFirst: true, agentTimeLimitMinutes: 30 })]) {
     assert.equal(text.includes("\u2014"), false);
   }
 });
