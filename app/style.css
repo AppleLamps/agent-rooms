@@ -144,14 +144,41 @@ textarea { resize: vertical; }
   border-color: rgba(244, 239, 228, 0.24);
 }
 
-.rail nav { display: grid; gap: 2px; overflow: auto; align-content: start; }
+.rail nav { display: grid; gap: 14px; overflow: auto; align-content: start; }
+.rail-group { display: grid; gap: 2px; }
 .rail nav h2 {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--faint);
-  padding: 4px 10px 8px;
+  padding: 4px 10px 6px;
+}
+.rail-section-toggle {
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  justify-content: space-between;
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.rail-section-toggle:hover:enabled {
+  background: rgba(244, 239, 228, 0.04);
+  color: var(--muted);
+}
+.rail-section-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
 }
 .room-link {
   width: 100%;
@@ -185,7 +212,6 @@ textarea { resize: vertical; }
 .room-link.active .room-dot { background: var(--accent); }
 .room-dot.done { background: rgba(244, 239, 228, 0.14); }
 .room-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.room-check { flex: none; margin-left: auto; color: var(--faint); }
 
 .rail-foot {
   display: flex;

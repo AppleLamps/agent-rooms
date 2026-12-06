@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
-  ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
+  ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
   MessageSquare, Plus, RotateCw, X,
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
@@ -165,6 +165,7 @@ export default function Workspace() {
   const [create, setCreate] = useState<HTMLElement | null>(null);
   const newRoom = useRef<HTMLButtonElement>(null);
   const [status, setStatus] = useState("Loading your rooms…");
+  const [completedExpanded, setCompletedExpanded] = useState<boolean | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -201,6 +202,18 @@ export default function Workspace() {
     history.replaceState(null, "", `/?room=${id}`);
   }
 
+  const activeRooms = rooms.filter((room) => !room.completed);
+  const completedRooms = rooms.filter((room) => room.completed);
+  const showCompleted = completedExpanded ?? completedRooms.length <= 5;
+
+  const renderRoomLink = (room: RoomSummary) => (
+    <button key={room.id} className={room.id === selected ? "room-link active" : "room-link"}
+      aria-current={room.id === selected ? "page" : undefined} onClick={() => open(room.id)}>
+      <span className={room.completed ? "room-dot done" : "room-dot"} aria-hidden="true" />
+      <span className="room-name">{room.title}</span>
+    </button>
+  );
+
   return <div className="workspace" ref={workspace}>
     <aside className="rail">
       <div className="brand"><BrandMark size={22} /><span>Agent Rooms</span></div>
@@ -208,15 +221,36 @@ export default function Workspace() {
       {(rooms.length > 1 || (!selected && rooms.length > 0)) && <select className="room-switcher" aria-label="Switch room"
         value={selected} onChange={event => open(event.target.value)}>
         {!selected && <option value="">Select a room</option>}
-        {rooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}
+        {activeRooms.length > 0 && completedRooms.length > 0 ? <>
+          <optgroup label="Active">{activeRooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}</optgroup>
+          <optgroup label="Completed">{completedRooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}</optgroup>
+        </> : rooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}
       </select>}
-      <nav aria-label="Your rooms"><h2>Your rooms</h2>
-        {rooms.map((room) => <button key={room.id} className={room.id === selected ? "room-link active" : "room-link"}
-          aria-current={room.id === selected ? "page" : undefined} onClick={() => open(room.id)}>
-          <span className={room.completed ? "room-dot done" : "room-dot"} aria-hidden="true" />
-          <span className="room-name">{room.title}</span>
-          {room.completed && <Check size={13} className="room-check" />}
-        </button>)}
+      <nav aria-label="Your rooms">
+        {rooms.length === 0 && <h2>Active</h2>}
+        {activeRooms.length > 0 && (
+          <div className="rail-group">
+            <h2>Active</h2>
+            {activeRooms.map(renderRoomLink)}
+          </div>
+        )}
+        {completedRooms.length > 0 && (
+          <div className="rail-group">
+            <button
+              type="button"
+              className="rail-section-toggle"
+              aria-expanded={showCompleted}
+              onClick={() => setCompletedExpanded((current) => !(current ?? completedRooms.length <= 5))}
+            >
+              <span>Completed</span>
+              <span className="rail-section-meta">
+                <span>{completedRooms.length}</span>
+                {showCompleted ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              </span>
+            </button>
+            {showCompleted && completedRooms.map(renderRoomLink)}
+          </div>
+        )}
       </nav>
       <p className="rail-foot"><LockKeyhole size={13} /> Private workspace</p>
     </aside>
