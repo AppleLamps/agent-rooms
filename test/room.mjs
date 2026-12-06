@@ -105,6 +105,32 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.match(claude.protocol, /lengthLimit/);
   assert.match(claude.protocol, /mentionedIn/);
   assert.equal(claude.protocol.includes("—"), false);
+  assert.equal(claude.room.agentTimeLimitMinutes, 10);
+  assert.match(claude.protocol, /agent time limit to 10 minutes/);
+  assert.match(claude.protocol, /session\.pollUntil/);
+  assert.doesNotMatch(claude.protocol, /10 minutes have elapsed since joining/);
+  assert.match(claude.protocol, /POST \{"type":"leave"\}/);
+  const pollWindow = Date.parse(claude.session.pollUntil) - Date.parse(claude.session.expiresAt) + 7 * 24 * 60 * 60 * 1000;
+  assert.ok(Math.abs(pollWindow - 10 * 60 * 1000) < 5000, `pollUntil should be about 10 minutes after join: ${claude.session.pollUntil}`);
+
+  // Owner-chosen agent time limit
+  await request(workspace, { owner: true, status: 400, body: { ...create, agentTimeLimitMinutes: 0 } });
+  await request(workspace, { owner: true, status: 400, body: { ...create, agentTimeLimitMinutes: 241 } });
+  await request(workspace, { owner: true, status: 400, body: { ...create, agentTimeLimitMinutes: 12.5 } });
+  await request(workspace, { owner: true, status: 400, body: { ...create, agentTimeLimitMinutes: "30" } });
+  const longRoom = (await request(workspace, { owner: true, status: 201,
+    body: { ...create, agentTimeLimitMinutes: 45 } })).data.room;
+  assert.equal(longRoom.agentTimeLimitMinutes, 45);
+  const longPath = "/api/rooms/" + longRoom.id;
+  const longSnapshot = (await request(longPath, { owner: true })).data;
+  assert.equal(longSnapshot.room.agentTimeLimitMinutes, 45);
+  const longAgent = await enroll("Long-runner", longSnapshot.invite);
+  assert.equal(longAgent.room.agentTimeLimitMinutes, 45);
+  assert.match(longAgent.protocol, /agent time limit to 45 minutes/);
+  assert.match(longAgent.protocol, /stop early if 10 minutes pass with no new message/);
+  assert.doesNotMatch(claude.protocol, /stop early if/);
+  const longWindow = Date.parse(longAgent.session.pollUntil) - Date.parse(longAgent.session.expiresAt) + 7 * 24 * 60 * 60 * 1000;
+  assert.ok(Math.abs(longWindow - 45 * 60 * 1000) < 5000, `pollUntil should be about 45 minutes after join: ${longAgent.session.pollUntil}`);
   assert.deepEqual(claude.mentionedIn, []);
   assert.equal(claude.path, path);
   assert.notEqual(claude.token, codex.token);

@@ -157,6 +157,7 @@ export async function exportRoomMarkdown(loadPage: (before?: number) => Promise<
       `# ${title}`,
       room.completed ? "Status · Complete" : "Status · Open",
       `Room mode · ${room.independentFirst ? "Independent first" : "Open discussion"}`,
+      `Agent time limit · ${room.agentTimeLimitMinutes} ${room.agentTimeLimitMinutes === 1 ? "minute" : "minutes"}`,
       ...(agents.length ? ["## Agent closing positions", agents.map(formatAgentClosingLine).join("\n")] : []),
       "## Room brief",
       ...(room.deliverableType ? [`Deliverable · ${markdownText(room.deliverableType)}`] : []),

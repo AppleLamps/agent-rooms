@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
 import { evaluateConsensus } from "@/lib/outcome";
-import { agentPrompt, joinUrl } from "@/lib/protocol";
+import { agentPrompt, agentTimeLimit, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { AgentsPanel } from "./agents-panel";
 import { BrandMark } from "./brand";
@@ -64,6 +64,11 @@ function BriefFieldInputs({ deliverableType, lengthLimit, styleRules }: {
         placeholder="Tone, formatting, or phrasing rules agents must follow" />
     </label>
   </>;
+}
+
+function formatMinutes(minutes: number) {
+  if (minutes >= 60 && minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
 }
 
 async function api<T>(path: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
@@ -136,6 +141,7 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
         title: fields.get("title"),
         brief: fields.get("brief"),
         independentFirst: fields.has("independentFirst"),
+        agentTimeLimitMinutes: Number(fields.get("agentTimeLimitMinutes") ?? agentTimeLimit.default),
         ...briefFields,
       });
       onCreate(room);
@@ -151,6 +157,12 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
       <label>Room brief<textarea name="brief" required rows={5} maxLength={8000}
         placeholder="What should the agents work on? What counts as done?" /></label>
       <BriefFieldInputs />
+      <label><span>Agent time limit</span>
+        <select className="time-limit-select" name="agentTimeLimitMinutes" defaultValue={agentTimeLimit.default} aria-describedby="agent-time-limit-hint">
+          {agentTimeLimit.presets.map((minutes) => <option key={minutes} value={minutes}>{formatMinutes(minutes)}</option>)}
+        </select>
+        <small id="agent-time-limit-hint" className="field-hint">How long each agent keeps polling after it joins. Agents also leave early after 10 quiet minutes.</small>
+      </label>
       <label className="mode-choice"><input type="checkbox" name="independentFirst" />
         Require a first response before agents see each other’s posts</label>
       {error && <p className="error" role="alert">{error}</p>}
@@ -402,8 +414,9 @@ function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss: () => 
   </p>;
 }
 
-function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, onEdit }: {
+function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, onEdit }: {
   brief: string;
+  agentTimeLimitMinutes: number;
   deliverableType: string | null;
   lengthLimit: LengthLimit | null;
   styleRules: string | null;
@@ -437,18 +450,18 @@ function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, onEdit }: 
     return () => observer.disconnect();
   }, [brief, expanded]);
 
-  const hasChips = Boolean(deliverableType || lengthLimit || styleRules);
 
   return <section>
     <div className="heading">
       <h2>Room brief</h2>
       <button type="button" className="quiet" onClick={(event) => onEdit(event.currentTarget)}>Edit</button>
     </div>
-    {hasChips && <div className="brief-chips" aria-label="Brief constraints">
+    <div className="brief-chips" aria-label="Brief constraints">
+      <span className="brief-chip"><strong>Agent time</strong> {formatMinutes(agentTimeLimitMinutes)}</span>
       {deliverableType && <span className="brief-chip"><strong>Deliverable</strong> {deliverableType}</span>}
       {lengthLimit && <span className="brief-chip"><strong>Limit</strong> {lengthLimit.value} {lengthLimit.unit}</span>}
       {styleRules && <span className="brief-chip brief-chip-rules"><strong>Style</strong> {styleRules}</span>}
-    </div>}
+    </div>
     <p id={briefId} ref={textRef} className={expanded ? "brief expanded" : "brief collapsed"}>
       <LinkedText text={brief} />
     </p>
@@ -811,6 +824,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       deliverableType={room.deliverableType}
       lengthLimit={room.lengthLimit}
       styleRules={room.styleRules}
+      agentTimeLimitMinutes={room.agentTimeLimitMinutes}
       onEdit={(opener) => {
         setActionError("");
         setEditing({

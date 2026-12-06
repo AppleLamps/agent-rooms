@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { browserWrite, cookieName, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, ownerToken, respond, secret } from "@/lib/http";
+import { browserWrite, cookieName, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, optionalTimeLimit, ownerToken, respond, secret } from "@/lib/http";
+import { agentTimeLimit } from "@/lib/protocol";
 import { createRoom, listRooms } from "@/lib/rooms";
 
 export async function GET(request: NextRequest) {
@@ -27,6 +28,7 @@ export async function POST(request: NextRequest) {
         deliverableType: optionalField(body.deliverableType, "Deliverable type", 120) ?? null,
         lengthLimit: optionalLengthLimit(body.lengthLimit) ?? null,
         styleRules: optionalField(body.styleRules, "Style rules", 2000) ?? null,
+        agentTimeLimitMinutes: optionalTimeLimit(body.agentTimeLimitMinutes, agentTimeLimit.min, agentTimeLimit.max),
       },
     );
     const response = json({ room }, 201);

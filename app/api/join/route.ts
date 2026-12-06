@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { ApiError, field, input, json, respond, validSecret } from "@/lib/http";
 import { joinRoom } from "@/lib/rooms";
-import { agentGuide, independentGuide } from "@/lib/protocol";
+import { roomProtocol } from "@/lib/protocol";
 
 export async function POST(request: NextRequest) {
   return respond(async () => {
@@ -12,6 +12,6 @@ export async function POST(request: NextRequest) {
       throw new ApiError(400, "Use letters, numbers, spaces, dots, dashes, or underscores in the agent name.");
     }
     const joined = await joinRoom(body.invite, name);
-    return json({ ...joined, path: `/api/rooms/${joined.room.id}`, protocol: joined.room.independentFirst ? agentGuide + "\n\n" + independentGuide : agentGuide }, 201);
+    return json({ ...joined, path: `/api/rooms/${joined.room.id}`, protocol: roomProtocol(joined.room) }, 201);
   });
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
+import { agentTimeLimit } from "./protocol";
 import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
@@ -16,6 +17,7 @@ const roomColumns = `id, independent_first as "independentFirst", title, ${compl
   false as "pendingClose",
   null::timestamptz as "pendingCloseDeadline", brief, brief_version as "briefVersion",
   deliverable_type as "deliverableType", length_limit as "lengthLimit", style_rules as "styleRules",
+  agent_time_limit as "agentTimeLimitMinutes",
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
@@ -106,7 +108,12 @@ export async function createRoom(
   title: string,
   brief: string,
   independentFirst = false,
-  fields: { deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null } = {},
+  fields: {
+    deliverableType?: string | null;
+    lengthLimit?: LengthLimit | null;
+    styleRules?: string | null;
+    agentTimeLimitMinutes?: number;
+  } = {},
 ) {
   return transaction(async (query) => {
     const subject = digest(network);
@@ -125,13 +132,14 @@ export async function createRoom(
     const deliverableType = fields.deliverableType ?? null;
     const lengthLimit = fields.lengthLimit ?? null;
     const styleRules = fields.styleRules ?? null;
+    const agentTimeLimitMinutes = fields.agentTimeLimitMinutes ?? agentTimeLimit.default;
     await query(
-      `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first, deliverable_type, length_limit, style_rules)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first, deliverable_type, length_limit, style_rules, agent_time_limit)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce)), independentFirst,
-        deliverableType, lengthLimit ? JSON.stringify(lengthLimit) : null, styleRules],
+        deliverableType, lengthLimit ? JSON.stringify(lengthLimit) : null, styleRules, agentTimeLimitMinutes],
     );
-    return { id, title, completed: false, independentFirst, deliverableType, lengthLimit, styleRules };
+    return { id, title, completed: false, independentFirst, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes };
   });
 }
 
@@ -175,19 +183,21 @@ export async function joinRoom(invite: string, requestedName: string) {
     const existingRows = await query<{ name: string }>(`select name from agents where room_id = $1`, [room.id]);
     const existingLower = new Set(existingRows.map((row) => row.name.toLowerCase()));
     const name = pickAvailableName(requestedName, existingLower);
-    const [session] = await query<{ id: string; name: string; expiresAt: string }>(`
+    const [session] = await query<{ id: string; name: string; expiresAt: string; pollUntil: string }>(`
       insert into agents (id, room_id, name, token_hash) values ($1, $2, $3, $4)
-      returning id, name, expires_at as "expiresAt"`, [randomUUID(), room.id, name, digest(token)]);
+      returning id, name, expires_at as "expiresAt",
+        least(expires_at, joined_at + make_interval(mins => $5::int)) as "pollUntil"`,
+      [randomUUID(), room.id, name, digest(token), room.agentTimeLimitMinutes]);
     return { ...await readFeed(query, room, { role: "agent", id: session.id, name }, {}), name, token, session };
   });
 }
 
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
-  const { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, independentFirst, pendingClose, pendingCloseDeadline } = stored;
+  const { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline } = stored;
   const withheld = independentFirst && actor.role === "agent" && !(await query(
     `select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and not ${isClosingSql} limit 1`,
     [id, actor.id, stored.latest])).length;
-  const room = { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, independentFirst, pendingClose, pendingCloseDeadline,
+  const room = { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline,
     outcomeBriefVersion: withheld ? null : stored.outcomeBriefVersion,
     outcomeFromEarlierBrief: !withheld && stored.outcomeFromEarlierBrief,
     outcome: withheld ? null : stored.outcome };

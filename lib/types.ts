@@ -20,6 +20,7 @@ export type Room = RoomSummary & {
   deliverableType: string | null;
   lengthLimit: LengthLimit | null;
   styleRules: string | null;
+  agentTimeLimitMinutes: number;
   outcomeBriefVersion: number | null;
   outcomeFromEarlierBrief: boolean;
   outcome: Outcome | null;

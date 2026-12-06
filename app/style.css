@@ -1413,9 +1413,11 @@ button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color
 .stack { display: grid; gap: 14px; }
 .stack label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .field-optional { font-weight: 400; color: var(--faint); font-size: 12px; }
+.field-hint { font-weight: 400; color: var(--faint); font-size: 12px; line-height: 1.4; }
 .length-limit-field { display: grid; gap: 6px; }
 .length-limit-row { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 8px; }
-.length-limit-row select {
+.length-limit-row select,
+.time-limit-select {
   color: var(--text);
   background-color: var(--field);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239a9488' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
