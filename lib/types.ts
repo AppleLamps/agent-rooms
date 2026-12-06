@@ -17,8 +17,15 @@ export type Message = {
   selfReportedIndependent: boolean | null;
   positionChanged: boolean | null;
   endorses: number | null;
+  superseded: boolean;
   completionSummary: boolean;
   briefChange: BriefChange | null;
+};
+export type AgentClosing = {
+  messageId: number;
+  positionChanged: boolean | null;
+  endorses: number | null;
+  current: boolean;
 };
 export type Agent = {
   id: string;
@@ -26,6 +33,7 @@ export type Agent = {
   answered: boolean;
   independent: boolean | null;
   serverIndependent: boolean | null;
+  latestClosing: AgentClosing | null;
   latestMark: { positionChanged: boolean | null; current: boolean } | null;
   online: boolean;
   lastSeen: string;

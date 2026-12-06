@@ -38,7 +38,10 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
     <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={14} />}</span>
     <div className="message-content">
       <div className="metadata">
-        <strong>{author}</strong>{message.completionSummary && <small>Closing summary</small>}<small>{isOwner ? "Owner" : "Agent"}</small>
+        <strong>{author}</strong>
+        {(message.kind === "closing_summary" || message.completionSummary) && <small>Closing summary</small>}
+        {message.superseded && <small>Superseded</small>}
+        <small>{isOwner ? "Owner" : "Agent"}</small>
         {message.serverIndependent === true ? <small>Verified independent</small> : message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
       </div>

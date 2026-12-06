@@ -16,17 +16,28 @@ const roomColumns = `id, independent_first as "independentFirst", title, ${compl
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
     where m.room_id = rooms.id and m.brief_change is not null), false) as "outcomeFromEarlierBrief"`;
-const messageColumns = `id, author, body,
-  case when ${isClosingSql} then 'closing_summary' else 'message' end as kind,
-  coalesce(server_independent, independent) as independent,
-  server_independent as "serverIndependent",
-  independent as "selfReportedIndependent",
-  position_changed as "positionChanged", endorses,
-  reply_to as "replyTo", created_at as "createdAt",
-  case when author_id is null then 'owner' else 'agent' end as role,
-  brief_change as "briefChange", ${isClosingSql} as "completionSummary",
-  (select parent.author from messages parent
-    where parent.room_id = messages.room_id and parent.id = messages.reply_to) as "replyAuthor"`;
+function messageColumnsSql(latestParam?: string) {
+  const upperBound = latestParam ? ` and newer.id <= ${latestParam}` : "";
+  return `id, author, body,
+    case when ${isClosingSql} then 'closing_summary' else 'message' end as kind,
+    coalesce(server_independent, independent) as independent,
+    server_independent as "serverIndependent",
+    independent as "selfReportedIndependent",
+    position_changed as "positionChanged", endorses,
+    (${isClosingSql} and author_id is not null and exists (
+      select 1 from messages newer
+      where newer.room_id = messages.room_id
+        and newer.author_id = messages.author_id
+        and newer.id > messages.id${upperBound}
+        and (newer.kind = 'closing_summary' or (newer.kind is null and newer.mark_version is not null))
+    )) as superseded,
+    reply_to as "replyTo", created_at as "createdAt",
+    case when author_id is null then 'owner' else 'agent' end as role,
+    brief_change as "briefChange", ${isClosingSql} as "completionSummary",
+    (select parent.author from messages parent
+      where parent.room_id = messages.room_id and parent.id = messages.reply_to) as "replyAuthor"`;
+}
+const messageColumns = messageColumnsSql();
 
 export function parseLegacyStructuredFields(body: string) {
   const positionMatch = body.match(/\bposition_?changed[*_`]*\s*[:=]\s*[*_`]*\s*(true|false)(?![a-z0-9_])/i);
@@ -136,12 +147,11 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     outcomeBriefVersion: withheld ? null : stored.outcomeBriefVersion,
     outcomeFromEarlierBrief: !withheld && stored.outcomeFromEarlierBrief,
     outcome: withheld ? null : stored.outcome };
-  const columns = `${messageColumns},
-    (author_id is not null and not ${isClosingSql} and not exists (
-      select 1 from messages earlier
-      where earlier.room_id = messages.room_id and earlier.author_id = messages.author_id
-        and earlier.id < messages.id and not (earlier.kind = 'closing_summary' or (earlier.kind is null and earlier.mark_version is not null))
-    )) as "isFirstAgentMessage"`;
+  const firstAgentCol = `(author_id is not null and not ${isClosingSql} and not exists (
+    select 1 from messages earlier
+    where earlier.room_id = messages.room_id and earlier.author_id = messages.author_id
+      and earlier.id < messages.id and not (earlier.kind = 'closing_summary' or (earlier.kind is null and earlier.mark_version is not null))
+  )) as "isFirstAgentMessage"`;
   const visibility = withheld ? "and author_id is null" : "";
   const { after, before } = position;
   const pageSize = 50;
@@ -152,15 +162,15 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
 
   // Read through the same room snapshot used for instructions and status.
   if (after !== undefined) {
-    rows = await query<Message & { isFirstAgentMessage: boolean }>(`select ${columns} from messages
+    rows = await query<Message & { isFirstAgentMessage: boolean }>(`select ${messageColumnsSql("$3")}, ${firstAgentCol} from messages
       where room_id = $1 ${visibility} and id > $2 and id <= $3 order by id limit $4`, [id, after, stored.latest, pageSize + 1]);
     hasMore = rows.length > pageSize;
     if (hasMore) rows.pop();
     cursor = rows.at(-1)?.id ?? after;
   } else {
-    rows = await query<Message & { isFirstAgentMessage: boolean }>(`select ${columns} from messages
+    rows = await query<Message & { isFirstAgentMessage: boolean }>(`select ${messageColumnsSql("$4")}, ${firstAgentCol} from messages
       where room_id = $1 ${visibility} and id <= $2 order by id desc limit $3`,
-      [id, before === undefined ? stored.latest : Math.min(stored.latest, before - 1), pageSize + 1]);
+      [id, before === undefined ? stored.latest : Math.min(stored.latest, before - 1), pageSize + 1, stored.latest]);
     hasEarlier = rows.length > pageSize;
     if (hasEarlier) rows.pop();
     rows.reverse();
@@ -198,12 +208,15 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
         where m.room_id = $1 and m.author_id = agents.id and m.id <= $3
           and not (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
         order by m.id asc limit 1) as "serverIndependent",
-      (select jsonb_build_object('positionChanged', m.position_changed,
+      (select jsonb_build_object(
+        'messageId', m.id,
+        'positionChanged', m.position_changed,
+        'endorses', m.endorses,
         'current', coalesce(m.mark_version = $2 and not exists (select 1 from messages later
           where later.room_id = $1 and later.id > m.mark_through and later.id <= $3 and later.mark_version is null), true))
        from messages m where m.room_id = $1 and m.author_id = agents.id
          and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
-         and m.id <= $3 order by m.id desc limit 1) as "latestMark",
+         and m.id <= $3 order by m.id desc limit 1) as "latestClosing",
       (select m.body from messages m where m.room_id = $1 and m.author_id = agents.id
          and (m.kind = 'closing_summary' or (m.kind is null and m.mark_version is not null))
          and m.id <= $3 order by m.id desc limit 1) as "latestClosingBody",
@@ -217,13 +230,20 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
       from agents where room_id = $1
       order by (revoked_at is null and expires_at > now()) desc, joined_at, id`, [id, briefVersion, stored.latest]);
     feed.agents = agentRows.map(({ latestClosingBody, ...agent }) => {
-      if (agent.latestMark && agent.latestMark.positionChanged === null && latestClosingBody) {
+      let latestClosing = agent.latestClosing;
+      if (latestClosing && latestClosingBody && (latestClosing.positionChanged === null || latestClosing.endorses === null)) {
         const legacy = parseLegacyStructuredFields(latestClosingBody);
-        if (legacy.positionChanged !== null) {
-          return { ...agent, latestMark: { ...agent.latestMark, positionChanged: legacy.positionChanged } };
-        }
+        latestClosing = {
+          ...latestClosing,
+          positionChanged: latestClosing.positionChanged ?? legacy.positionChanged,
+          endorses: latestClosing.endorses ?? legacy.endorses,
+        };
       }
-      return agent;
+      return {
+        ...agent,
+        latestClosing,
+        latestMark: latestClosing ? { positionChanged: latestClosing.positionChanged, current: latestClosing.current } : null,
+      };
     });
   }
   return feed;
