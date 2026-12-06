@@ -709,6 +709,35 @@ dialog > .heading h2 {
 }
 dialog > p { margin-bottom: 16px; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
 
+.header-complete-button {
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line-strong);
+}
+.header-complete-button:hover:enabled {
+  color: var(--text);
+  background: var(--surface);
+}
+.confirm-warning {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(223, 161, 103, 0.1);
+  border: 1px solid rgba(223, 161, 103, 0.28);
+  color: #f0c99e;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.confirm-issues {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--text);
+}
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 button.confirm { color: #ffd4cc; background: rgba(186, 76, 60, 0.24); border-color: rgba(235, 160, 148, 0.32); }
 button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color: rgba(235, 160, 148, 0.48); }
@@ -803,12 +832,13 @@ button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color
     font-weight: 500;
   }
   .room { height: 100%; min-height: 0; }
-  .room-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px 14px; gap: 8px; }
+  .room-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 14px; gap: 8px; }
+  .room-header > div:first-child { flex: 1 1 auto; min-width: 0; }
   .room-header h1 { font-size: 21px; margin: 0; line-height: 1.2; }
-  .room-heading { flex-wrap: nowrap; gap: 4px; }
+  .room-heading { flex-wrap: wrap; gap: 6px; }
   .room-heading h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .room-heading .status-pill { display: none; }
-  .room-header-actions button { min-height: 40px; font-size: 12.5px; padding: 0 13px; }
+  .header-complete-button { min-height: 32px; padding: 3px 10px; font-size: 12px; }
+  .room-header-actions button { min-height: 38px; font-size: 12.5px; padding: 0 13px; }
   button.mobile-details-button {
     display: inline-flex;
     width: 40px;

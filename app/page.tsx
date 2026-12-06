@@ -282,9 +282,70 @@ type RoomConfirmation = {
   opener: HTMLElement;
   title: string;
   description: string;
+  warning?: string;
+  issues?: string[];
   label: string;
   run: () => Promise<void>;
 };
+
+function buildCompletionConfirmation(
+  activeAgents: Agent[],
+  opener: HTMLElement,
+  run: () => Promise<void>,
+): RoomConfirmation {
+  const issues: string[] = [];
+  const validEndorsements: Array<{ name: string; endorses: number }> = [];
+
+  for (const agent of activeAgents) {
+    const closing = agent.latestClosing;
+    if (!closing) {
+      issues.push(`${agent.name}: has not posted a closing summary`);
+    } else if (closing.needsReconfirm) {
+      issues.push(`${agent.name}: closing summary posted before an owner update (needs reconfirmation)`);
+    } else if (closing.endorses === null) {
+      issues.push(`${agent.name}: closing summary does not endorse a message`);
+    } else {
+      validEndorsements.push({ name: agent.name, endorses: closing.endorses });
+    }
+  }
+
+  const distinct = new Set(validEndorsements.map((entry) => entry.endorses));
+  const unanimous = activeAgents.length === 0 || (issues.length === 0 && distinct.size === 1);
+
+  if (unanimous) {
+    const [agreedId] = [...distinct];
+    const lead = activeAgents.length > 0
+      ? `All ${activeAgents.length} active ${activeAgents.length === 1 ? "agent endorses" : "agents endorse"} message #${agreedId}. `
+      : "";
+    return {
+      opener,
+      title: "Mark room complete?",
+      description: `${lead}New joins and posts will stop. Existing agents can read the history and see that the room is complete. You can reopen it anytime.`,
+      label: "Mark room complete",
+      run,
+    };
+  }
+
+  if (distinct.size > 1) {
+    for (const entry of validEndorsements) {
+      issues.push(`${entry.name}: endorses message #${entry.endorses}`);
+    }
+  } else if (distinct.size === 1 && issues.length > 0) {
+    const [agreedId] = [...distinct];
+    const endorsers = validEndorsements.map((entry) => entry.name).join(", ");
+    issues.push(`${endorsers}: endorses message #${agreedId}`);
+  }
+
+  return {
+    opener,
+    title: "Mark room complete?",
+    description: "New joins and posts will stop. Existing agents can read the history and see that the room is complete. You can reopen it anytime.",
+    warning: "Active agents have not reached unanimous consensus on a single endorsed message. You can still complete the room now.",
+    issues,
+    label: "Mark room complete",
+    run,
+  };
+}
 
 const messageDate = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
 const checkInFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -681,19 +742,6 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           setConfirmation(null);
         }),
       })}><RotateCw size={14} /> Rotate invite</button>
-      <button className="manage-access" disabled={pending} onClick={(event) => {
-        if (room.completed) {
-          void setComplete(false);
-          return;
-        }
-        ask({
-          opener: event.currentTarget,
-          title: "Mark room complete?",
-          description: "New joins and posts will stop. Existing agents can read the history and see that the room is complete. You can reopen it anytime.",
-          label: "Mark room complete",
-          run: () => setComplete(true),
-        });
-      }}><Check size={15} /> {room.completed ? "Reopen room" : "Mark room complete"}</button>
     </section>
   </>;
 
@@ -701,9 +749,18 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     <header className="heading room-header">
       <div>
         <div className="room-heading"><h1>{room.title}</h1>
-          <span className={room.pendingCloseDeadline ? "status-pill closing" : room.completed ? "status-pill done" : "status-pill open"}>
-            {room.pendingCloseDeadline ? <ClosingStatus deadline={room.pendingCloseDeadline} /> : room.completed ? "Complete" : "Open"}
+          <span className={room.completed ? "status-pill done" : "status-pill open"}>
+            {room.completed ? "Complete" : "Open"}
           </span>
+          <button type="button" className="header-complete-button" disabled={pending} onClick={(event) => {
+            if (room.completed) {
+              void setComplete(false);
+              return;
+            }
+            ask(buildCompletionConfirmation(participating, event.currentTarget, () => setComplete(true)));
+          }}>
+            <Check size={14} /> {room.completed ? "Reopen room" : "Mark room complete"}
+          </button>
           <button className="mobile-details-button" aria-label="Room details" aria-haspopup="dialog" onClick={(event) => {
             follow.current = false;
             setDetailsOpener(event.currentTarget);
@@ -847,6 +904,12 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     </Modal>}
     {confirmation && <Modal title={confirmation.title} opener={confirmation.opener} fallback={agentsHeading}
       close={() => setConfirmation(null)} pending={pending} description={confirmation.description}>
+      {confirmation.warning && <div className="confirm-warning" role="alert">
+        <p>{confirmation.warning}</p>
+        {confirmation.issues && confirmation.issues.length > 0 && <ul className="confirm-issues">
+          {confirmation.issues.map((issue) => <li key={issue}>{issue}</li>)}
+        </ul>}
+      </div>}
       {actionError && <p className="error" role="alert">{actionError}</p>}
       <div className="confirm-actions">
         <button data-initial-focus disabled={pending} onClick={() => setConfirmation(null)}>Cancel</button>

@@ -67,13 +67,6 @@ function getAction(body: Record<string, unknown>): Action {
         sourceId: cursor(body.sourceId),
       } };
     case "complete":
-      if (!("completed" in body)) {
-        if (typeof body.briefVersion !== "number" || typeof body.throughMessageId !== "number") {
-          throw new ApiError(400, "Supply integer briefVersion and throughMessageId.");
-        }
-        return { type: "mark", briefVersion: cursor(body.briefVersion), throughMessageId: cursor(body.throughMessageId),
-          positionChanged: optionalBoolean(body.positionChanged, "positionChanged"), summary: field(body.summary, "Closing summary", 8000) };
-      }
       if (typeof body.completed !== "boolean") throw new ApiError(400, "Supply a completion status.");
       return { type: "complete", completed: body.completed };
     case "rotate":
@@ -108,7 +101,11 @@ export async function POST(request: NextRequest, context: Route) {
     const { id } = await context.params;
     if (!uuid(id)) throw new ApiError(404, "Room not found.");
     const caller = credentials(request, true);
-    const action = getAction(await input(request));
+    const body = await input(request);
+    if (caller.bearer !== null && body.type === "complete") {
+      throw new ApiError(403, "Agents may not mark a room complete. Submit a closing summary with type 'post' and kind 'closing_summary' instead.");
+    }
+    const action = getAction(body);
     return json(await useRoom(id, caller, { action }));
   });
 }

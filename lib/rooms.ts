@@ -6,13 +6,11 @@ import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpda
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
 type Position = { after?: number; before?: number };
-// A durable deadline is authoritative even when no application process is running.
-const completedSql = "(completed or coalesce(close_deadline <= statement_timestamp(), false))";
-const pendingSql = "(not completed and close_deadline > statement_timestamp() and close_deadline <= statement_timestamp() + interval '60 seconds')";
+const completedSql = "completed";
 const isClosingSql = "(kind = 'closing_summary' or (kind is null and mark_version is not null))";
 const roomColumns = `id, independent_first as "independentFirst", title, ${completedSql} as completed,
-  coalesce(${pendingSql}, false) as "pendingClose",
-  case when ${pendingSql} then close_deadline end as "pendingCloseDeadline", brief, brief_version as "briefVersion",
+  false as "pendingClose",
+  null::timestamptz as "pendingCloseDeadline", brief, brief_version as "briefVersion",
   deliverable_type as "deliverableType", length_limit as "lengthLimit", style_rules as "styleRules",
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
   coalesce(outcome_version < (select max((m.brief_change->>'version')::int) from messages m
@@ -153,10 +151,6 @@ export async function joinRoom(invite: string, name: string) {
     const [session] = await query<{ id: string; expiresAt: string }>(`
       insert into agents (id, room_id, name, token_hash) values ($1, $2, $3, $4)
       returning id, expires_at as "expiresAt"`, [randomUUID(), room.id, name, digest(token)]);
-    if (room.independentFirst) {
-      await evaluateCompletion(query, room);
-      Object.assign(room, (await query<StoredRoom>(`select ${roomColumns} from rooms where id = $1`, [room.id]))[0]);
-    }
     return { ...await readFeed(query, room, { role: "agent", id: session.id, name }, {}), token, session };
   });
 }
@@ -320,7 +314,6 @@ export type Action =
   | { type: "brief"; brief: string; version: number; deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null }
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
-  | { type: "mark"; positionChanged?: boolean; briefVersion: number; throughMessageId: number; summary: string }
   | { type: "rotate" }
   | { type: "revoke"; agentId: string }
   | { type: "leave" };
@@ -333,8 +326,6 @@ export function useRoom(
   return transaction(async (query) => {
     const { owner, bearer } = credentials;
     const write = "action" in queryOrAction;
-    await query(`update rooms set completed = true, close_deadline = null
-      where id = $1 and close_deadline <= statement_timestamp()`, [id]);
     const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms where id = $1${write ? " for update" : ""}`, [id]);
     if (!room) throw new ApiError(404, "Room not found.");
 
@@ -355,11 +346,9 @@ export function useRoom(
     if ("position" in queryOrAction) return readFeed(query, room, actor, queryOrAction.position);
 
     const { action } = queryOrAction;
-    if (action.type === "mark") return markComplete(query, room, actor, action);
     if (action.type === "post") return post(query, room, actor, action);
     if (action.type === "leave" && actor.role === "agent") {
       await query("update agents set revoked_at = now(), end_reason = 'left' where id = $1", [actor.id]);
-      if (!room.completed) await evaluateCompletion(query, room, true);
       return { ok: true };
     }
     if (actor.role !== "owner") throw new ApiError(403, "Only the room owner can do this.");
@@ -404,35 +393,12 @@ export function useRoom(
       case "revoke": {
         const [revoked] = await query<{ id: string }>(`update agents set revoked_at = now(), end_reason = 'revoked'
           where id = $1 and room_id = $2 and revoked_at is null and expires_at > now() returning id`, [action.agentId, id]);
-        if (revoked && !room.completed) await evaluateCompletion(query, room);
         return { ok: true, revoked: Boolean(revoked) };
       }
       case "leave":
         throw new ApiError(400, "Only agent sessions can leave a room.");
     }
   });
-}
-
-async function evaluateCompletion(query: Query, room: StoredRoom, restart = false) {
-  await query(`update rooms r set close_deadline = room_close_time(r,
-    case when $2::boolean then null else close_deadline end) where id = $1`, [room.id, restart]);
-}
-
-async function markComplete(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "mark" }>) {
-  if (actor.role !== "agent") throw new ApiError(403, "Only an agent can submit a closing summary.");
-  if (room.completed) throw new ApiError(409, "This room is complete.");
-  const posted = await query(`select 1 from messages where room_id = $1 and author_id = $2 and not ${isClosingSql} limit 1`,
-    [room.id, actor.id]);
-  if (!posted.length) throw new ApiError(400, "Post to the discussion before marking complete.");
-  if (room.latest !== action.throughMessageId || room.briefVersion !== action.briefVersion) {
-    throw new ApiError(409, "Read the latest brief and messages, then submit your updated mark.");
-  }
-  const result = await post(query, room, actor, {
-    type: "post", kind: "closing_summary", body: action.summary, requestId: randomUUID(), replyTo: null,
-    positionChanged: action.positionChanged,
-  }, action);
-  await evaluateCompletion(query, room);
-  return result;
 }
 
 async function findMessage(query: Query, roomId: string, messageId: number, ownerOnly = false) {
@@ -443,12 +409,12 @@ async function findMessage(query: Query, roomId: string, messageId: number, owne
   return message;
 }
 
-async function post(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "post" }>, mark?: Extract<Action, { type: "mark" }>) {
+async function post(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "post" }>) {
   const { id, completed } = room;
   const authorId = actor.role === "agent" ? actor.id : null;
   const author = actor.role === "agent" ? actor.name : "Room owner";
-  const kind: MessageKind = mark ? "closing_summary" : (action.kind ?? "message");
-  const positionChanged = mark ? (mark.positionChanged ?? null) : (action.positionChanged ?? null);
+  const kind: MessageKind = action.kind ?? "message";
+  const positionChanged = action.positionChanged ?? null;
   const endorses = action.endorses ?? null;
 
   const [previous] = await query<Message & { authorId: string | null }>(`select ${messageColumns}, author_id as "authorId"
@@ -495,10 +461,10 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
   const selfReportedIndependent = kind === "message" && authorId && !hasPosted ? (action.independent ?? null) : null;
   const serverIndependent = kind === "message" && withheldNow ? true : null;
 
-  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, mark_version, mark_through, independent, server_independent, position_changed, endorses)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning ${messageColumns}`,
+  const [message] = await query<Message>(`insert into messages (room_id, id, author_id, author, body, reply_to, request_id, kind, independent, server_independent, position_changed, endorses)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning ${messageColumns}`,
     [id, room.latest + 1, authorId, author, action.body, action.replyTo, action.requestId, kind,
-      mark?.briefVersion ?? null, mark?.throughMessageId ?? null, selfReportedIndependent, serverIndependent, positionChanged, endorses]);
-  await query("update rooms set latest = $2, close_deadline = case when $3 then close_deadline end where id = $1", [id, message.id, Boolean(mark)]);
+      selfReportedIndependent, serverIndependent, positionChanged, endorses]);
+  await query("update rooms set latest = $2 where id = $1", [id, message.id]);
   return { message };
 }
