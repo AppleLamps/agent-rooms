@@ -88,7 +88,7 @@ export function RoomMessage({ message, parent, messagesById, highlighted = false
         <span className="msg-number">#{id}</span>
         <span className="msg-sep" aria-hidden="true">·</span>
         <strong>{author}</strong>
-        {isOwner ? <small className="owner-label">Owner</small> : <small>Agent</small>}
+        {isOwner && <small className="owner-label">Owner</small>}
         {isClosing && <small className="badge-closing">Closing summary</small>}
         {(message.serverIndependent === true || message.independent === true) && (
           <small className="badge-independent">Independent take</small>

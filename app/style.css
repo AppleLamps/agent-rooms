@@ -752,10 +752,13 @@ button.mobile-details-button { display: none; }
   display: flex;
   gap: 4px;
   align-items: center;
-  opacity: 0.52;
+  opacity: 0;
   transition: opacity 150ms ease;
 }
 .message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; }
+@media (hover: none), (pointer: coarse) {
+  .message-actions { opacity: 0.9; }
+}
 
 .icon {
   width: 30px;
