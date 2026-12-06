@@ -194,6 +194,13 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   const claudeUpdate = (await request(path + "?after=0", { token: claude.token })).data;
   assert.deepEqual(claudeUpdate.mentionedIn, []);
   assert.equal(update.cursor, 3);
+  assert.equal(update.briefUnchanged, true, "routine agent polls leave out the unchanged brief");
+  assert.equal(update.room.brief, undefined);
+  assert.equal(update.room.styleRules, undefined);
+  assert.equal(update.room.briefVersion, 1);
+  const ownerPoll = (await request(path + "?after=0", { owner: true })).data;
+  assert.equal(ownerPoll.room.brief, create.brief, "owners always get the brief");
+  assert.equal(ownerPoll.briefUnchanged, undefined);
   assert.equal(update.messages[1].replyTo, ownerPost.id);
   assert.equal(update.messages[1].replyAuthor, "Room owner");
   assert.equal(update.ownerUpdates.length, 1);
@@ -220,12 +227,17 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   await request(path, { owner: true, body: brief, status: 409 });
   await request(path, { owner: true, body: { ...brief, version: 2 } });
   const revised = (await request(path + "?after=3", { token: codex.token })).data;
+  assert.equal(revised.briefUnchanged, undefined, "a brief change after the cursor brings the brief back");
   assert.equal(revised.room.brief, brief.brief);
   assert.equal(revised.room.briefVersion, 2);
   assert.equal(revised.room.deliverableType, "Incident summary");
   assert.deepEqual(revised.room.lengthLimit, { value: 280, unit: "characters" });
   assert.equal(revised.room.styleRules, "Use plain sentences and no jargon.");
   assert.equal(revised.messages.length, 1);
+  const settled = (await request(path + "?after=" + revised.cursor, { token: codex.token })).data;
+  assert.equal(settled.briefUnchanged, true);
+  assert.equal(settled.room.brief, undefined);
+  assert.equal(settled.room.briefVersion, 2);
   assert.deepEqual(revised.messages[0].briefChange, {
     before: create.brief,
     after: brief.brief,

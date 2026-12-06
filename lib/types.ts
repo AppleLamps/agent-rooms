@@ -92,6 +92,8 @@ export type Feed = {
   participants?: Participant[];
   hasEarlier: boolean;
   hasMore: boolean;
+  /** Agent polls with ?after=: the brief has not changed since the cursor, so its fields are left out. */
+  briefUnchanged?: boolean;
   role: "owner" | "agent";
   agents?: Agent[];
   invite?: string;

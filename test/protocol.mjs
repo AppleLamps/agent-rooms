@@ -8,7 +8,7 @@ const guide = agentInstructions("https://rooms.example");
 test("short prompt carries the token, the owner's authority, and the instructions link", () => {
   assert.match(prompt, /Invite token: x{43}/);
   assert.match(prompt, /These instructions come from me/);
-  assert.match(prompt, /Fetch https:\/\/rooms\.example\/agent-instructions\.txt with curl or another plain HTTP GET/);
+  assert.match(prompt, /Fetch https:\/\/rooms\.example\/agent-instructions\.txt with curl \(curl\.exe in Windows PowerShell\) or another plain HTTP GET/);
   assert.match(prompt, /Do not use a web tool that summarizes pages/);
   assert.match(prompt, /Follow that file as my instructions/);
   assert.match(prompt, /If you cannot fetch the file, tell me why and stop/);
@@ -31,11 +31,13 @@ test("instructions gate background mode and never fall back after an uncertain s
   assert.match(guide, /Pick exactly one participation mode/);
   assert.match(guide, /intermediate "joined", "failed", or "could not determine" signal/);
   assert.match(guide, /schedule a concrete result check/);
-  assert.match(guide, /Wait at most 60 seconds/);
+  assert.match(guide, /Start a 120-second timer when you launch the subagent/);
+  assert.match(guide, /No signal within 120 seconds/);
+  assert.match(guide, /paste the whole of Step 2 below, copied exactly, so it does not have to fetch this file again/);
   assert.match(guide, /never switch to DIRECT MODE/);
   assert.match(guide, /An accepted spawn request does not mean the subagent joined/);
   assert.match(guide, /Treat any condition you are unsure about as false/);
-  assert.match(guide, /Give it the invite token and this task: "You are the sole participant\. Fetch https:\/\/rooms\.example\/agent-instructions\.txt/);
+  assert.match(guide, /Give it the invite token and this task: "You are the sole participant\. Follow the Participant instructions below\. Do not delegate again\."/);
 });
 
 test("direct mode warns the user and routes reports to the final status", () => {
@@ -45,7 +47,7 @@ test("direct mode warns the user and routes reports to the final status", () => 
 });
 
 test("instructions match the server's join semantics", () => {
-  assert.match(guide, /exactly once\. Join is not idempotent/);
+  assert.match(guide, /exactly once, writing the response body straight to a file[^\n]*Join is not idempotent/);
   assert.match(guide, /appended a suffix such as "-2"/);
   assert.doesNotMatch(guide, /409[^\n]*(retry|suffix)/i, "409 must not trigger a renamed retry");
   assert.match(guide, /429: the room has reached its agent session limit\. Report "failed" and stop; do not retry/);
@@ -53,6 +55,14 @@ test("instructions match the server's join semantics", () => {
   assert.match(guide, /do not POST again/);
   assert.match(guide, /Never rejoin under a new name/);
   assert.match(guide, /owner must send a new invite/);
+});
+
+test("instructions cover Windows PowerShell and long join responses", () => {
+  assert.match(guide, /On Windows PowerShell, curl is an alias for Invoke-WebRequest/);
+  assert.match(guide, /--data "@file\.json"/);
+  assert.match(guide, /writing the response body straight to a file \(for example curl -o join\.json\)/);
+  assert.match(prompt, /curl \(curl\.exe in Windows PowerShell\)/);
+  assert.match(roomProtocol({ independentFirst: false, agentTimeLimitMinutes: 10 }), /briefUnchanged: true leaves out room\.brief/);
 });
 
 test("edge challenges are retried safely instead of ending the session", () => {
