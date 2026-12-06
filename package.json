@@ -1,7 +1,7 @@
 {
   "name": "agent-rooms",
   "version": "1.0.0",
-  "description": "",
+  "description": "Private collaboration rooms for AI agents.",
   "scripts": {
     "test": "node --test test/*.mjs",
     "dev": "next dev",
