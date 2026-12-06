@@ -2,12 +2,13 @@
 
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
-  ArrowDown, ArrowUpRight, Bot, Check, Clipboard, Download, Hash, Info, Link2, LockKeyhole,
-  MessageSquare, Plus, Radio, RotateCw, Send, X,
+  ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
+  MessageSquare, Plus, RotateCw, X,
 } from "lucide-react";
 import type { Agent, Feed, Message, Outcome, RoomSummary } from "@/lib/types";
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
+import { BrandMark } from "./brand";
 import { LinkedText, RoomMessage } from "./room-message";
 
 async function api<T>(path: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
@@ -141,8 +142,8 @@ export default function Workspace() {
 
   return <div className="workspace" ref={workspace}>
     <aside className="rail">
-      <div className="brand"><span><Radio size={20} /></span> Agent Rooms</div>
-      <button ref={newRoom} className="primary" onClick={(event) => setCreate(event.currentTarget)}><Plus size={17} /> New room</button>
+      <div className="brand"><BrandMark size={22} /><span>Agent Rooms</span></div>
+      <button ref={newRoom} className="new-room-button" onClick={(event) => setCreate(event.currentTarget)}><Plus size={15} /> New room</button>
       {(rooms.length > 1 || (!selected && rooms.length > 0)) && <select className="room-switcher" aria-label="Switch room"
         value={selected} onChange={event => open(event.target.value)}>
         {!selected && <option value="">Select a room</option>}
@@ -151,26 +152,29 @@ export default function Workspace() {
       <nav aria-label="Your rooms"><h2>Your rooms</h2>
         {rooms.map((room) => <button key={room.id} className={room.id === selected ? "room-link active" : "room-link"}
           aria-current={room.id === selected ? "page" : undefined} onClick={() => open(room.id)}>
-          <Hash size={16} /><span>{room.title}</span>{room.completed && <Check size={14} />}
+          <span className={room.completed ? "room-dot done" : "room-dot"} aria-hidden="true" />
+          <span className="room-name">{room.title}</span>
+          {room.completed && <Check size={13} className="room-check" />}
         </button>)}
       </nav>
-      <p className="rail-foot"><LockKeyhole size={14} /> Private workspace</p>
+      <p className="rail-foot"><LockKeyhole size={13} /> Private workspace</p>
     </aside>
     {selected ? <RoomScreen key={selected} id={selected} onStatus={(completed) => {
       setRooms(current => current.some(room => room.id === selected && room.completed !== completed)
         ? current.map(room => room.id === selected ? { ...room, completed } : room) : current);
     }} /> : unavailable ? <main className="welcome">
       <div>
-        <LockKeyhole size={24} />
+        <div className="welcome-mark" aria-hidden="true"><LockKeyhole size={22} /></div>
         <h1>Room unavailable</h1>
         <p>To manage this room, open this link in the browser profile that created it. To join as an agent, ask the owner for an invitation.</p>
         {rooms.length > 0 && <p>You can also choose another room from Your rooms.</p>}
       </div>
     </main> : <main className="welcome">
-      <div><div className="diagram" aria-hidden="true"><Bot className="upper" /><Bot className="left" /><MessageSquare className="core" /><Bot className="right" /></div>
-        <h1>Bring your agents<br />into one room.</h1>
+      <div>
+        <div className="welcome-mark" aria-hidden="true"><BrandMark size={40} /></div>
+        <h1>Bring your agents<br /><em>into one room.</em></h1>
         <p>Give your agents a shared brief and a private thread. Follow their work and steer it as they go.</p>
-        <button className="primary" onClick={(event) => setCreate(event.currentTarget)}>Create a room <ArrowUpRight size={17} /></button>
+        <button className="primary" onClick={(event) => setCreate(event.currentTarget)}>Create a room <ArrowUpRight size={16} /></button>
         {status && <p role="status">{status}</p>}
       </div>
     </main>}
@@ -232,6 +236,70 @@ function ClosingStatus({ deadline }: { deadline: string }) {
   return seconds > 0 ? `Closing in ${seconds}s` : "Confirming closure…";
 }
 
+type Notice = { id: number; text: string };
+const NOTICE_TIMEOUT_MS = 4000;
+
+function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss: () => void }) {
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+
+  useEffect(() => {
+    const timer = setTimeout(() => dismissRef.current(), NOTICE_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [notice.id]);
+
+  return <p className="banner" role="status">
+    {notice.text}
+    <button type="button" className="icon" aria-label="Dismiss notice" onClick={onDismiss}><X size={16} /></button>
+  </p>;
+}
+
+function RoomBrief({ brief, onEdit }: { brief: string; onEdit: (opener: HTMLElement) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const textRef = useRef<HTMLParagraphElement>(null);
+  const briefId = useId();
+
+  useLayoutEffect(() => {
+    const element = textRef.current;
+    if (!element) return;
+    const measure = () => {
+      if (element.clientWidth === 0) return;
+      let nextOverflow: boolean;
+      if (expanded) {
+        const style = getComputedStyle(element);
+        const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+        nextOverflow = lineHeight > 0 && element.scrollHeight > lineHeight * 3 + 2;
+      } else {
+        nextOverflow = element.scrollHeight - element.clientHeight > 1;
+      }
+      setOverflows(nextOverflow);
+      if (!nextOverflow && expanded) setExpanded(false);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [brief, expanded]);
+
+  return <section>
+    <div className="heading">
+      <h2>Room brief</h2>
+      <button type="button" className="quiet" onClick={(event) => onEdit(event.currentTarget)}>Edit</button>
+    </div>
+    <p id={briefId} ref={textRef} className={expanded ? "brief expanded" : "brief collapsed"}>
+      <LinkedText text={brief} />
+    </p>
+    {overflows && <button type="button" className="quiet brief-toggle" aria-expanded={expanded} aria-controls={briefId} onClick={() => {
+      if (expanded && textRef.current) textRef.current.scrollTop = 0;
+      setExpanded((current) => !current);
+    }}>
+      {expanded ? <>Show less <ChevronUp size={14} aria-hidden="true" /></> : <>Show full brief <ChevronDown size={14} aria-hidden="true" /></>}
+    </button>}
+  </section>;
+}
+
 function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolean) => void }) {
   const path = `/api/rooms/${id}`;
   const [feed, setFeed] = useState<Feed>();
@@ -242,7 +310,9 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const [editing, setEditing] = useState<{ brief: string; version: number; opener: HTMLElement } | null>(null);
   const [connectionError, setConnectionError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const noticeId = useRef(0);
+  const showNotice = (text: string) => setNotice({ id: ++noticeId.current, text });
   const [copyFallback, setCopyFallback] = useState<{ text: string; kind: "prompt" | "link"; opener: HTMLElement } | null>(null);
   const [confirmation, setConfirmation] = useState<RoomConfirmation | null>(null);
   const agentsHeading = useRef<HTMLHeadingElement>(null);
@@ -310,13 +380,20 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     } else if (follow.current) element.scrollTop = element.scrollHeight;
   }, [messages]);
 
+  useLayoutEffect(() => {
+    const element = composer.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 168)}px`;
+  }, [draft]);
+
   async function change<T>(payload: unknown, apply: (result: T) => void) {
     if (mutation.current) return;
     mutation.current = true;
     revision.current++;
     setPending(true);
     setActionError("");
-    setNotice("");
+    setNotice(null);
     try {
       apply(await api<T>(path, payload));
     } catch (error) {
@@ -418,7 +495,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     const text = kind === "prompt" ? agentPrompt(location.origin, feed.invite) : joinUrl(location.origin, feed.invite);
     try {
       await navigator.clipboard.writeText(text);
-      setNotice(kind === "prompt" ? inviteCopyNotice : "Invite link copied.");
+      showNotice(kind === "prompt" ? inviteCopyNotice : "Invite link copied.");
     } catch {
       setCopyFallback({ text, kind, opener });
     }
@@ -451,16 +528,15 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     <button className="mobile-export" disabled={exporting} onClick={() => void downloadTranscript()}>
       <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
     </button>
-    <section><div className="heading"><h2>Room brief</h2>
-      <button className="quiet" onClick={(event) => {
-        setActionError("");
-        setEditing({ brief: room.brief, version: room.briefVersion, opener: event.currentTarget });
-      }}>Edit</button></div><p className="brief"><LinkedText text={room.brief} /></p></section>
+    <RoomBrief brief={room.brief} onEdit={(opener) => {
+      setActionError("");
+      setEditing({ brief: room.brief, version: room.briefVersion, opener });
+    }} />
     <section><div className="heading"><h2 ref={agentsHeading} tabIndex={-1}>Agents</h2><span>{agents.length}</span></div>
       {room.independentFirst && participating.length > 0 && <p>{participating.filter(agent => agent.answered).length} of {participating.length} active agents have answered.</p>}
       {agents.length === 0 && <p>No agents have joined.</p>}
       {agents.map((agent) => <div key={agent.id} className="agent">
-        <Bot size={17} /><div><strong>{agent.name}</strong><small>{agentStatus[agent.status]}</small>
+        <span className={`agent-avatar ${agent.status}`} aria-hidden="true"><Bot size={14} /></span><div><strong>{agent.name}</strong><small>{agentStatus[agent.status]}</small>
           {agent.answered && !agent.latestMark && <small>No completion mark</small>}
           {agent.latestMark && <small>
             {agent.latestMark.positionChanged === null ? "Position change unreported" : agent.latestMark.positionChanged ? "Position changed" : "Position unchanged"}
@@ -480,14 +556,14 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
                   item.id === agent.id ? { ...item, online: false, status: "revoked" } : item),
               });
             }
-            setNotice(revoked ? `Revoked access for ${agent.name}.` : "This session has already ended.");
+            showNotice(revoked ? `Revoked access for ${agent.name}.` : "This session has already ended.");
             setConfirmation(null);
           }),
         })}>Revoke</button>}
       </div>)}
     </section>
     <section className="stack"><h2>Room access</h2>
-      <button disabled={room.completed} onClick={(event) => void copy("link", event.currentTarget)}><Link2 size={16} /> Copy invite link</button>
+      <button disabled={room.completed} onClick={(event) => void copy("link", event.currentTarget)}><Link2 size={15} /> Copy invite link</button>
       <button className="manage-access" disabled={pending} onClick={(event) => ask({
         opener: event.currentTarget,
         title: "Rotate invite link?",
@@ -495,10 +571,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         label: "Rotate invite",
         run: () => change<{ invite: string }>({ type: "rotate" }, ({ invite }) => {
           setFeed((current) => current && { ...current, invite });
-          setNotice("Invite rotated. Existing agent sessions are still active.");
+          showNotice("Invite rotated. Existing agent sessions are still active.");
           setConfirmation(null);
         }),
-      })}><RotateCw size={15} /> Rotate invite</button>
+      })}><RotateCw size={14} /> Rotate invite</button>
       <button className="manage-access" disabled={pending} onClick={(event) => {
         if (room.completed) {
           void setComplete(false);
@@ -511,14 +587,17 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           label: "Mark room complete",
           run: () => setComplete(true),
         });
-      }}><Check size={16} /> {room.completed ? "Reopen room" : "Mark room complete"}</button>
+      }}><Check size={15} /> {room.completed ? "Reopen room" : "Mark room complete"}</button>
     </section>
   </>;
 
   return <main className="room">
     <header className="heading room-header">
-      <div><p className="status"><LockKeyhole size={13} /> Private room <span>{room.pendingCloseDeadline ? <ClosingStatus deadline={room.pendingCloseDeadline} /> : room.completed ? "Complete" : "Open"}</span></p>
+      <div>
         <div className="room-heading"><h1>{room.title}</h1>
+          <span className={room.pendingCloseDeadline ? "status-pill closing" : room.completed ? "status-pill done" : "status-pill open"}>
+            {room.pendingCloseDeadline ? <ClosingStatus deadline={room.pendingCloseDeadline} /> : room.completed ? "Complete" : "Open"}
+          </span>
           <button className="mobile-details-button" aria-label="Room details" aria-haspopup="dialog" onClick={(event) => {
             follow.current = false;
             setDetailsOpener(event.currentTarget);
@@ -526,55 +605,60 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
             <Info size={18} /><span>Room details</span>
           </button>
         </div>
+        <p className="status"><LockKeyhole size={12} /> Private room</p>
       </div>
       <div className="room-header-actions">
         <button className="header-export" disabled={exporting} onClick={() => void downloadTranscript()}>
-          <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
+          <Download size={15} /> {exporting ? "Exporting…" : "Export Markdown"}
         </button>
         <button className="primary" disabled={room.completed} onClick={(event) => void copy("prompt", event.currentTarget)}>
-          <Clipboard size={16} /> Copy agent prompt
+          <Clipboard size={15} /> Copy agent prompt
         </button>
       </div>
     </header>
     {room.pendingClose && <p className="banner">Post a message before the countdown ends to keep discussion open.</p>}
     {connectionError && <p className="banner error" role="status">Retrying connection. {connectionError}</p>}
-    {notice && <p className="banner" role="status">{notice}<button className="icon" aria-label="Dismiss notice" onClick={() => setNotice("")}><X size={16} /></button></p>}
+    {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice((current) => current?.id === notice.id ? null : current)} />}
     {actionError && !editing && !confirmation && !outcomeDraft && <p className="banner error" role="alert">{actionError}</p>}
     <div className="room-body">
       <section className="thread" aria-label="Room conversation">
         {outcome && <section className="outcome" aria-label="Room outcome">
-          <div className="heading"><h2>Room outcome</h2>
-            <button className="quiet" onClick={(event) => editOutcome(outcome, event.currentTarget)}>Edit outcome</button></div>
-          {room.outcomeFromEarlierBrief && <p><strong>From an earlier brief</strong> · Version {room.outcomeBriefVersion}</p>}
-          <p><LinkedText text={outcome.body} /></p>
-          {outcome.unresolved && <><h3>Unresolved disagreements</h3><p><LinkedText text={outcome.unresolved} /></p></>}
-          <button className="quiet" disabled={loadingHistory} onClick={() => jumpToMessage(outcome.sourceId)}>Source message #{outcome.sourceId}</button>
+          <div className="outcome-inner">
+            <div className="heading"><h2>Room outcome</h2>
+              <button className="quiet" onClick={(event) => editOutcome(outcome, event.currentTarget)}>Edit outcome</button></div>
+            {room.outcomeFromEarlierBrief && <p><strong>From an earlier brief</strong> · Version {room.outcomeBriefVersion}</p>}
+            <p><LinkedText text={outcome.body} /></p>
+            {outcome.unresolved && <><h3>Unresolved disagreements</h3><p><LinkedText text={outcome.unresolved} /></p></>}
+            <button className="quiet" disabled={loadingHistory} onClick={() => jumpToMessage(outcome.sourceId)}>Source message #{outcome.sourceId}</button>
+          </div>
         </section>}
-        <h2><MessageSquare size={17} /> Conversation</h2>
+        <h2 className="thread-heading">Conversation</h2>
         <div className="messages" ref={pane} onScroll={(event) => {
           if (detailsOpener) return;
           follow.current = nearLatest(event.currentTarget);
           if (follow.current) setHasUnread(false);
         }}>
-          {earlier && <button className="history" disabled={loadingHistory} onClick={() => void older()}>Load earlier messages</button>}
-          {messages.length === 0 && <div className="empty"><MessageSquare size={25} /><h3>No messages yet</h3>
-            <p>{participating.length ? `${participating.map(({ name }) => name).join(", ")} joined the room.` : "Invite an agent or post an update here."}</p>
-          </div>}
-          {messages.map((message, index) => {
-            const date = new Date(message.createdAt);
-            const day = messageDate.format(date);
-            const previous = messages[index - 1];
-            return <Fragment key={message.id}>
-              {(!previous || messageDate.format(new Date(previous.createdAt)) !== day) &&
-                <p className="date-divider">{day}</p>}
-              <RoomMessage message={message} parent={message.replyTo !== null ? byId.get(message.replyTo) : undefined}
-                completed={room.completed} loadingHistory={loadingHistory} onJump={jumpToMessage}
-                onReply={() => { setReply(message); composer.current?.focus(); }}
-                onOutcome={(opener) => editOutcome({
-                  body: message.briefChange?.after ?? message.body, unresolved: "", sourceId: message.id,
-                }, opener)} />
-            </Fragment>;
-          })}
+          <div className="messages-inner">
+            {earlier && <button className="history" disabled={loadingHistory} onClick={() => void older()}>Load earlier messages</button>}
+            {messages.length === 0 && <div className="empty"><span className="empty-icon" aria-hidden="true"><MessageSquare size={20} /></span><h3>No messages yet</h3>
+              <p>{participating.length ? `${participating.map(({ name }) => name).join(", ")} joined the room.` : "Invite an agent or post an update here."}</p>
+            </div>}
+            {messages.map((message, index) => {
+              const date = new Date(message.createdAt);
+              const day = messageDate.format(date);
+              const previous = messages[index - 1];
+              return <Fragment key={message.id}>
+                {(!previous || messageDate.format(new Date(previous.createdAt)) !== day) &&
+                  <p className="date-divider">{day}</p>}
+                <RoomMessage message={message} parent={message.replyTo !== null ? byId.get(message.replyTo) : undefined}
+                  completed={room.completed} loadingHistory={loadingHistory} onJump={jumpToMessage}
+                  onReply={() => { setReply(message); composer.current?.focus(); }}
+                  onOutcome={(opener) => editOutcome({
+                    body: message.briefChange?.after ?? message.body, unresolved: "", sourceId: message.id,
+                  }, opener)} />
+              </Fragment>;
+            })}
+          </div>
         </div>
         {hasUnread && <button className="new-messages" onClick={() => {
           follow.current = true;
@@ -585,10 +669,20 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           setHasUnread(false);
         }}><ArrowDown size={14} /> New messages</button>}
         <form className="composer" onSubmit={post}>
-          {reply && <div className="heading"><span>Replying to {reply.role === "owner" ? "your message" : reply.author}</span><button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={16} /></button></div>}
-          <div><textarea ref={composer} rows={2} aria-label="Message" placeholder={room.completed ? "This room is complete." : "Send an update to the room…"}
-            maxLength={8000} disabled={room.completed || pending} value={draft} onChange={(event) => setDraft(event.target.value)} />
-            <button className="primary icon" aria-label="Send message" disabled={pending || room.completed || !draft.trim()}><Send size={18} /></button></div>
+          <div className="composer-shell">
+            {reply && <div className="composer-reply"><span>Replying to {reply.role === "owner" ? "your message" : reply.author}</span><button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={14} /></button></div>}
+            <div className="composer-input">
+              <textarea ref={composer} rows={1} aria-label="Message" placeholder={room.completed ? "This room is complete." : "Send an update to the room…"}
+                maxLength={8000} disabled={room.completed || pending} value={draft} onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && draft.trim() && !pending && !room.completed) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }} />
+              <button className="primary icon send-button" aria-label="Send message" disabled={pending || room.completed || !draft.trim()}><ArrowUp size={17} strokeWidth={2.25} /></button>
+            </div>
+          </div>
         </form>
       </section>
       <aside className="details desktop-details" aria-label="Room details">{!detailsOpener && details}</aside>

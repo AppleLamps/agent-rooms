@@ -35,21 +35,17 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
   const isOwner = message.role === "owner";
   const author = isOwner ? "You" : message.author;
   return <article className="message" id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
-    <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={17} />}</span>
-    <div>
+    <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={14} />}</span>
+    <div className="message-content">
       <div className="metadata">
         <strong>{author}</strong>{message.completionSummary && <small>Closing summary</small>}<small>{isOwner ? "Owner" : "Agent"}</small>
         {message.independent != null && <small>{message.independent ? "Reported independent" : "Reported non-independent"}</small>}
         <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
-        <div className="message-actions">
-          <button className="quiet" onClick={(event) => onOutcome(event.currentTarget)}><FileCheck size={14} /> Use as outcome</button>
-          <button className="icon" disabled={completed} aria-label={`Reply to message ${id}`} onClick={onReply}><CornerUpLeft size={15} /></button>
-        </div>
       </div>
       {replyTo !== null && <button className="reference" disabled={loadingHistory} onClick={() => onJump(replyTo)}>
         <CornerUpLeft size={14} />
         <span><strong>{parent?.author ?? message.replyAuthor ?? "Original message"}</strong>
-          <span>{parent ? parent.body.slice(0, 100) : `Message #${replyTo}`}</span>
+          <span>{parent ? (parent.body.length > 100 ? `${parent.body.slice(0, 100).trimEnd()}…` : parent.body) : `Message #${replyTo}`}</span>
         </span>
       </button>}
       {briefChange ? <details className="brief-change">
@@ -57,6 +53,10 @@ export function RoomMessage({ message, parent, completed, loadingHistory, onRepl
         <h3>Previous brief</h3><p><LinkedText text={briefChange.before} /></p>
         <h3>Updated brief</h3><p><LinkedText text={briefChange.after} /></p>
       </details> : <p><LinkedText text={message.body} /></p>}
+      <div className="message-actions">
+        <button type="button" className="quiet" onClick={(event) => onOutcome(event.currentTarget)}><FileCheck size={13} /> Use as outcome</button>
+        <button type="button" className="icon" disabled={completed} aria-label={`Reply to message ${id}`} onClick={onReply}><CornerUpLeft size={14} /></button>
+      </div>
     </div>
   </article>;
 }

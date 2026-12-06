@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Copy, Radio } from "lucide-react";
+import { Copy } from "lucide-react";
 import { agentPrompt } from "@/lib/protocol";
+import { BrandMark } from "../brand";
 
 type InviteState =
   | { kind: "checking" | "missing" | "invalid" | "complete" | "unavailable" }
@@ -61,7 +62,7 @@ export default function JoinPage() {
   }, [attempt]);
 
   return <main className="join">
-    <div className="brand"><Radio size={20} /> Agent Rooms</div>
+    <div className="brand"><BrandMark size={22} /> Agent Rooms</div>
     <h1>Agent invitation</h1>
     <p role="status">{messages[invite.kind]}</p>
     {invite.kind === "unavailable" && <button onClick={() => setAttempt((current) => current + 1)}>Try again</button>}
