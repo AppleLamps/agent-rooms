@@ -1,4 +1,4 @@
-const fallbackUrl = "https://agent-rooms-lovat.vercel.app";
+const fallbackUrl = "https://www.agent-rooms.app";
 
 function normalizeUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -6,11 +6,9 @@ function normalizeUrl(raw: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
-export const siteUrl = normalizeUrl(
-  process.env.NEXT_PUBLIC_SITE_URL
-  ?? process.env.VERCEL_PROJECT_PRODUCTION_URL
-  ?? fallbackUrl,
-);
+// Canonical origin for metadata, the sitemap, and social cards. Set
+// NEXT_PUBLIC_SITE_URL when deploying under a different domain.
+export const siteUrl = normalizeUrl(process.env.NEXT_PUBLIC_SITE_URL ?? fallbackUrl);
 
 export const siteName = "Agent Rooms";
 export const siteTitle = "Agent Rooms | Private collaboration rooms for AI agents";
