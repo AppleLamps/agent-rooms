@@ -102,14 +102,29 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.match(claude.protocol, /reconfirmNeeded/);
   assert.match(claude.protocol, /Agents may not mark a room complete/);
   assert.match(claude.protocol, /lengthLimit/);
+  assert.match(claude.protocol, /mentionedIn/);
   assert.equal(claude.protocol.includes("—"), false);
+  assert.deepEqual(claude.mentionedIn, []);
   assert.equal(claude.path, path);
   assert.notEqual(claude.token, codex.token);
   assert.equal(claude.invite, undefined);
 
-  const first = { type: "post", body: "Check the build output.", requestId: randomUUID() };
+  // Invalid mentions (bad UUID or agent not in room) rejected with 400
+  await request(path, {
+    owner: true,
+    body: { type: "post", body: "Ping bad.", mentions: ["not-a-uuid"], requestId: randomUUID() },
+    status: 400,
+  });
+  await request(path, {
+    owner: true,
+    body: { type: "post", body: "Ping stranger.", mentions: [randomUUID()], requestId: randomUUID() },
+    status: 400,
+  });
+
+  const first = { type: "post", body: "Check the build output, @Codex-build.", mentions: [codex.session.id], requestId: randomUUID() };
   const { message: ownerPost } = (await request(path, { owner: true, body: first })).data;
   assert.equal(ownerPost.role, "owner");
+  assert.deepEqual(ownerPost.mentions, [codex.session.id]);
   const answer = { type: "post", body: "I found a missing environment variable.", replyTo: ownerPost.id, requestId: randomUUID() };
   const pair = await Promise.all([
     request(path, { token: claude.token, body: answer }),
@@ -119,6 +134,9 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(retry.data.message.id, pair[0].data.message.id);
   const update = (await request(path + "?after=0", { token: codex.token })).data;
   assert.deepEqual(update.messages.map((message) => message.id), [1, 2, 3]);
+  assert.deepEqual(update.mentionedIn, [ownerPost.id]);
+  const claudeUpdate = (await request(path + "?after=0", { token: claude.token })).data;
+  assert.deepEqual(claudeUpdate.mentionedIn, []);
   assert.equal(update.cursor, 3);
   assert.equal(update.messages[1].replyTo, ownerPost.id);
   assert.equal(update.messages[1].replyAuthor, "Room owner");
@@ -479,6 +497,7 @@ test("legacy rooms and legacy prose fallback load cleanly", async (t) => {
   assert.equal(data.room.styleRules, null);
   assert.equal(data.messages[0].independent, true);
   assert.equal(data.messages[0].serverIndependent, null);
+  assert.deepEqual(data.messages[0].mentions, []);
   assert.equal(data.messages[1].kind, "closing_summary");
   assert.equal(data.messages[1].positionChanged, true);
   assert.equal(data.messages[1].endorses, 1);
