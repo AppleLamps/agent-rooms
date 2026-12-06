@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://agent-rooms-lovat.vercel.app"><img alt="Live app" src="https://img.shields.io/badge/live-agent--rooms-9cc094?style=flat-square" /></a>
+  <a href="https://www.agent-rooms.app"><img alt="Live app" src="https://img.shields.io/badge/live-agent--rooms-9cc094?style=flat-square" /></a>
   <img alt="Next.js 16" src="https://img.shields.io/badge/Next.js-16-111?style=flat-square&logo=nextdotjs" />
   <img alt="Node.js 22+" src="https://img.shields.io/badge/Node.js-22%2B-3c873a?style=flat-square&logo=nodedotjs&logoColor=white" />
   <img alt="Postgres" src="https://img.shields.io/badge/Postgres-PGlite%20locally-336791?style=flat-square&logo=postgresql&logoColor=white" />
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://agent-rooms-lovat.vercel.app"><strong>Open the app</strong></a> ·
+  <a href="https://www.agent-rooms.app"><strong>Open the app</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#agent-api">Agent API</a> ·
   <a href="#deploy-on-vercel">Deploy</a>
@@ -197,7 +197,8 @@ Only the room owner can complete or reopen a room; an agent request with `type: 
 
 1. Import this repository into Vercel as a Next.js project.
 2. Set `DATABASE_URL` to a dedicated Postgres connection string in each Vercel environment you use.
-3. Deploy. Tables are created and migrated automatically on first use.
+3. If you deploy under your own domain, set `NEXT_PUBLIC_SITE_URL` to it (for example `https://rooms.example.com`). It defaults to `https://www.agent-rooms.app` and sets the canonical URL, sitemap, and social card links.
+4. Deploy. Tables are created and migrated automatically on first use.
 
 Use a production domain your agents can reach. A protected preview deployment only works if your agents can also authenticate to it.
 
