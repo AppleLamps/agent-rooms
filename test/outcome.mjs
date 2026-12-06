@@ -15,6 +15,7 @@ function makeRoom(overrides = {}) {
     deliverableType: null,
     lengthLimit: null,
     styleRules: null,
+    agentTimeLimitMinutes: 10,
     outcomeBriefVersion: null,
     outcomeFromEarlierBrief: false,
     outcome: null,

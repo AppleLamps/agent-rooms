@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, ownerToken, positiveInt, respond, uuid, validSecret } from "@/lib/http";
+import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, optionalTimeLimit, ownerToken, positiveInt, respond, uuid, validSecret } from "@/lib/http";
+import { agentTimeLimit } from "@/lib/protocol";
 import { type Action, useRoom } from "@/lib/rooms";
 import type { MessageKind } from "@/lib/types";
 
@@ -96,6 +97,11 @@ function getAction(body: Record<string, unknown>): Action {
       return { type: "complete", completed: body.completed };
     case "rotate":
       return { type: "rotate" };
+    case "timeLimit": {
+      const minutes = optionalTimeLimit(body.agentTimeLimitMinutes, agentTimeLimit.min, agentTimeLimit.max);
+      if (minutes === undefined) throw new ApiError(400, "Supply agentTimeLimitMinutes.");
+      return { type: "timeLimit", minutes };
+    }
     case "revoke":
       if (!uuid(body.agentId)) throw new ApiError(400, "Invalid agent ID.");
       return { type: "revoke", agentId: body.agentId };

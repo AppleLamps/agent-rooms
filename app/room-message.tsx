@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { Bot, CornerUpLeft, FileCheck } from "lucide-react";
+import { Bot, Clock, CornerUpLeft, FileCheck } from "lucide-react";
 import type { Agent, Message } from "@/lib/types";
 import { extractDraftCharCount, extractMentionIds, Markdown, stripLegacyMetadataLines } from "./markdown";
 
@@ -87,6 +87,14 @@ export function RoomMessage({ message, parent, messagesById, agentsById, highlig
       return clean.length > 100 ? `${clean.slice(0, 100).trimEnd()}...` : clean;
     })()
     : `Message #${replyTo}`;
+
+  if (message.timeLimitChange) {
+    return <article className="message system-note" id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id}: ${message.body}`}>
+      <Clock size={13} aria-hidden="true" />
+      <span><span className="msg-number">#{id}</span> {message.body}</span>
+      <time dateTime={message.createdAt}>{clock.format(new Date(message.createdAt))}</time>
+    </article>;
+  }
 
   return <article className={classes.join(" ")} id={`message-${id}`} tabIndex={-1} aria-label={`Message ${id} by ${message.author}`}>
     <span className={isOwner ? "avatar owner" : "avatar"} aria-hidden="true">{isOwner ? "Y" : <Bot size={14} />}</span>

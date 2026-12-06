@@ -110,6 +110,14 @@ export function optionalField(value: unknown, label: string, max: number): strin
   return text;
 }
 
+export function optionalTimeLimit(value: unknown, min: number, max: number): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new ApiError(400, `agentTimeLimitMinutes must be a whole number of minutes from ${min} to ${max}.`);
+  }
+  return value;
+}
+
 export function optionalLengthLimit(value: unknown): { value: number; unit: "characters" | "words" } | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;

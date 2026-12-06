@@ -11,6 +11,7 @@ export type BriefChange = {
   lengthLimit?: BriefFieldDiff<LengthLimit | null>;
   styleRules?: BriefFieldDiff<string | null>;
 };
+export type TimeLimitChange = { before: number; after: number };
 export type Room = RoomSummary & {
   independentFirst: boolean;
   pendingClose: boolean;
@@ -20,6 +21,7 @@ export type Room = RoomSummary & {
   deliverableType: string | null;
   lengthLimit: LengthLimit | null;
   styleRules: string | null;
+  agentTimeLimitMinutes: number;
   outcomeBriefVersion: number | null;
   outcomeFromEarlierBrief: boolean;
   outcome: Outcome | null;
@@ -50,6 +52,7 @@ export type Message = {
   needsReconfirm: boolean;
   completionSummary: boolean;
   briefChange: BriefChange | null;
+  timeLimitChange: TimeLimitChange | null;
   mentions: string[];
 };
 export type AgentClosing = {
@@ -83,6 +86,8 @@ export type Feed = {
   cursor: number;
   withheld?: boolean;
   reconfirmNeeded?: boolean;
+  pollUntil?: string;
+  postUntil?: string;
   mentionedIn?: number[];
   participants?: Participant[];
   hasEarlier: boolean;

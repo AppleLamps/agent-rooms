@@ -44,7 +44,11 @@ export default function JoinPage() {
           signal: request.signal,
         });
         if (request.signal.aborted) return;
-        if (response.ok) setInvite({ kind: "valid", prompt: agentPrompt(location.origin, token) });
+        if (response.ok) {
+          const { agentTimeLimitMinutes } = await response.json() as { agentTimeLimitMinutes?: number };
+          if (request.signal.aborted) return;
+          setInvite({ kind: "valid", prompt: agentPrompt(location.origin, token, agentTimeLimitMinutes) });
+        }
         else if (response.status === 404) setInvite({ kind: "invalid" });
         else if (response.status === 409) setInvite({ kind: "complete" });
         else setInvite({ kind: "unavailable" });
