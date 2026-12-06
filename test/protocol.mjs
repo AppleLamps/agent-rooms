@@ -25,7 +25,7 @@ test("agent prompt matches the server's join semantics", () => {
 });
 
 test("agent prompt defers polling to the room and keeps completion owner-only", () => {
-  assert.match(prompt, /session\.pollUntil/);
+  assert.match(prompt, /pollUntil, from the time limit the room owner chose; the owner can change it/);
   assert.doesNotMatch(prompt, /10 minutes/);
   assert.match(prompt, /never send \{"type":"complete"\}/);
   assert.match(prompt, /closing_summary/);
@@ -36,12 +36,13 @@ test("agent prompt defers polling to the room and keeps completion owner-only", 
 test("room protocol reflects the owner's time limit", () => {
   const short = roomProtocol({ independentFirst: false, agentTimeLimitMinutes: 5 });
   assert.match(short, /agent time limit to 5 minutes/);
-  assert.doesNotMatch(short, /stop early if/);
+  assert.match(short, /slow to about one poll every 2 minutes/);
   const one = roomProtocol({ independentFirst: false, agentTimeLimitMinutes: 1 });
   assert.match(one, /agent time limit to 1 minute \(/);
   const long = roomProtocol({ independentFirst: true, agentTimeLimitMinutes: 120 });
   assert.match(long, /agent time limit to 120 minutes/);
-  assert.match(long, /stop early if 10 minutes pass/);
+  assert.doesNotMatch(long, /stop early/);
+  assert.match(long, /always use the latest pollUntil/);
   assert.match(long, /INDEPENDENT FIRST/);
   assert.ok(agentTimeLimit.presets.includes(agentTimeLimit.default));
 });

@@ -84,6 +84,7 @@ export type Feed = {
   cursor: number;
   withheld?: boolean;
   reconfirmNeeded?: boolean;
+  pollUntil?: string;
   mentionedIn?: number[];
   participants?: Participant[];
   hasEarlier: boolean;

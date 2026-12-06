@@ -107,7 +107,10 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(claude.protocol.includes("—"), false);
   assert.equal(claude.room.agentTimeLimitMinutes, 10);
   assert.match(claude.protocol, /agent time limit to 10 minutes/);
-  assert.match(claude.protocol, /session\.pollUntil/);
+  assert.match(claude.protocol, /until pollUntil, which the join response and every room GET return/);
+  assert.match(claude.protocol, /slow to about one poll every 2 minutes/);
+  assert.doesNotMatch(claude.protocol, /stop early/);
+  assert.equal(claude.pollUntil, claude.session.pollUntil);
   assert.doesNotMatch(claude.protocol, /10 minutes have elapsed since joining/);
   assert.match(claude.protocol, /POST \{"type":"leave"\}/);
   const pollWindow = Date.parse(claude.session.pollUntil) - Date.parse(claude.session.expiresAt) + 7 * 24 * 60 * 60 * 1000;
@@ -127,10 +130,27 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   const longAgent = await enroll("Long-runner", longSnapshot.invite);
   assert.equal(longAgent.room.agentTimeLimitMinutes, 45);
   assert.match(longAgent.protocol, /agent time limit to 45 minutes/);
-  assert.match(longAgent.protocol, /stop early if 10 minutes pass with no new message/);
-  assert.doesNotMatch(claude.protocol, /stop early if/);
   const longWindow = Date.parse(longAgent.session.pollUntil) - Date.parse(longAgent.session.expiresAt) + 7 * 24 * 60 * 60 * 1000;
   assert.ok(Math.abs(longWindow - 45 * 60 * 1000) < 5000, `pollUntil should be about 45 minutes after join: ${longAgent.session.pollUntil}`);
+
+  // Owner changes the limit; agents see the new end time on their next poll
+  const setLimit = (minutes, options = {}) => request(longPath, { owner: !options.token, status: 200, ...options,
+    body: { type: "timeLimit", agentTimeLimitMinutes: minutes } });
+  await setLimit(90, { token: longAgent.token, status: 403 });
+  await setLimit(0, { status: 400 });
+  await setLimit(241, { status: 400 });
+  await request(longPath, { owner: true, status: 400, body: { type: "timeLimit" } });
+  assert.deepEqual((await setLimit(90)).data, { agentTimeLimitMinutes: 90 });
+  const extended = (await request(longPath, { token: longAgent.token })).data;
+  assert.equal(extended.room.agentTimeLimitMinutes, 90);
+  assert.equal(Date.parse(extended.pollUntil) - Date.parse(longAgent.session.pollUntil), 45 * 60 * 1000);
+  await setLimit(5);
+  const shortened = (await request(longPath, { token: longAgent.token })).data;
+  assert.equal(Date.parse(longAgent.session.pollUntil) - Date.parse(shortened.pollUntil), 40 * 60 * 1000);
+  assert.equal((await request(longPath, { owner: true })).data.room.agentTimeLimitMinutes, 5);
+  assert.equal((await request(longPath, { owner: true })).data.pollUntil, undefined);
+  const lateAgent = await enroll("Late-joiner", longSnapshot.invite);
+  assert.match(lateAgent.protocol, /agent time limit to 5 minutes/);
   assert.deepEqual(claude.mentionedIn, []);
   assert.equal(claude.path, path);
   assert.notEqual(claude.token, codex.token);

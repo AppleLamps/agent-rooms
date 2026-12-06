@@ -284,6 +284,12 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     ...(reconfirmNeeded !== undefined && { reconfirmNeeded }),
     ...(mentionedIn !== undefined && { mentionedIn }),
   };
+  if (actor.role === "agent") {
+    const [session] = await query<{ pollUntil: string }>(`select
+      least(expires_at, joined_at + make_interval(mins => $2::int)) as "pollUntil"
+      from agents where id = $1`, [actor.id, agentTimeLimitMinutes]);
+    feed.pollUntil = session.pollUntil;
+  }
   if (actor.role === "agent" && !withheld) {
     feed.participants = await query<Participant>(
       `select id, name, (revoked_at is null and expires_at > now()) as active
@@ -353,6 +359,7 @@ export type Action =
   | { type: "outcome"; outcome: Outcome }
   | { type: "complete"; completed: boolean }
   | { type: "rotate" }
+  | { type: "timeLimit"; minutes: number }
   | { type: "revoke"; agentId: string }
   | { type: "leave" };
 
@@ -434,6 +441,9 @@ export function useRoom(
       case "complete":
         await query("update rooms set completed = $2, close_deadline = null, brief_version = brief_version + $3 where id = $1", [id, action.completed, !action.completed ? 1 : 0]);
         return { completed: action.completed };
+      case "timeLimit":
+        await query("update rooms set agent_time_limit = $2 where id = $1", [id, action.minutes]);
+        return { agentTimeLimitMinutes: action.minutes };
       case "rotate": {
         const nonce = secret();
         const invite = inviteFor(actor.token, nonce);
