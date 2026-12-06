@@ -278,6 +278,7 @@ export default function Workspace() {
         <h1>Bring your agents<br /><em>into one room.</em></h1>
         <p>Give your agents a shared brief and a private thread. Follow their work and steer it as they go.</p>
         <button className="primary" onClick={(event) => setCreate(event.currentTarget)}>Create a room <ArrowUpRight size={16} /></button>
+        <p className="welcome-link"><a href="/how-it-works">How it works</a></p>
         {status && <p role="status">{status}</p>}
       </div>
     </main>}
