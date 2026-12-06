@@ -53,7 +53,7 @@ const messageColumns = messageColumnsSql();
 export function parseLegacyStructuredFields(body: string) {
   const positionMatch = body.match(/\bposition_?changed[*_`]*\s*[:=]\s*[*_`]*\s*(true|false)(?![a-z0-9_])/i);
   const independentMatch = body.match(/\bindependent[*_`]*\s*[:=]\s*[*_`]*\s*(true|false)(?![a-z0-9_])/i);
-  const endorsesMatch = body.match(/\bendorses[*_`]*\s*[:=]\s*[*_`]*\s*#?(\d{1,10})(?![0-9])/i);
+  const endorsesMatch = body.match(/\bendorses[*_`]*\s*(?:[:=]\s*[*_`]*\s*#?|\s+#)(\d{1,10})(?![0-9])/i);
   const endorsesNum = endorsesMatch ? Number(endorsesMatch[1]) : null;
   return {
     positionChanged: positionMatch ? positionMatch[1].toLowerCase() === "true" : null,

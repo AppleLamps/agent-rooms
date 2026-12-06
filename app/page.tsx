@@ -9,6 +9,7 @@ import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/
 import { agentPrompt, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { BrandMark } from "./brand";
+import { OutcomeCard, resolveOutcome } from "./outcome-card";
 import { LinkedText, RoomMessage } from "./room-message";
 
 function extractBriefFields(fields: FormData): {
@@ -477,6 +478,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const [outcomeDraft, setOutcomeDraft] = useState<(Outcome & { opener: HTMLElement }) | null>(null);
   const historyRequest = useRef<AbortController | null>(null);
   const jumpTarget = useRef<number | null>(null);
+  const [showClosings, setShowClosings] = useState(false);
   const [exporting, setExporting] = useState(false);
   const exportRequest = useRef<AbortController | null>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -532,7 +534,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       element.scrollTop += element.scrollHeight - previousHeight.current;
       previousHeight.current = 0;
     } else if (follow.current) element.scrollTop = element.scrollHeight;
-  }, [messages]);
+  }, [messages, showClosings]);
 
   useLayoutEffect(() => {
     const element = composer.current;
@@ -597,8 +599,13 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       setEarlier(page.hasEarlier);
       setMessages((current) => merge(current, loaded));
       if (targetId !== undefined) {
-        if (loaded.some((message) => message.id === targetId)) jumpTarget.current = targetId;
-        else setActionError("The original message could not be found.");
+        const target = loaded.find((message) => message.id === targetId);
+        if (target) {
+          if (target.kind === "closing_summary" || target.completionSummary) setShowClosings(true);
+          jumpTarget.current = targetId;
+        } else {
+          setActionError("The original message could not be found.");
+        }
       }
     } catch (error) {
       if (!controller.signal.aborted) setActionError((error as Error).message);
@@ -610,6 +617,14 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
 
   function jumpToMessage(id: number) {
     if (pane.current && focusMessage(pane.current, id)) return;
+    const existing = messages.find((message) => message.id === id);
+    if (existing) {
+      if (existing.kind === "closing_summary" || existing.completionSummary) {
+        jumpTarget.current = id;
+        setShowClosings(true);
+      }
+      return;
+    }
     void older(id);
   }
 
@@ -678,6 +693,12 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const byId = new Map(messages.map((message) => [message.id, message]));
   const participating = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
   const outcome = room.outcome;
+  const resolvedOutcome = resolveOutcome(room, agents, byId);
+  const closingCount = messages.filter((message) => message.kind === "closing_summary" || message.completionSummary).length;
+  const hideClosings = resolvedOutcome !== null && closingCount > 0 && !showClosings;
+  const visibleMessages = hideClosings
+    ? messages.filter((message) => !(message.kind === "closing_summary" || message.completionSummary))
+    : messages;
   const details = <>
     <button className="mobile-export" disabled={exporting} onClick={() => void downloadTranscript()}>
       <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
@@ -785,16 +806,16 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     {actionError && !editing && !confirmation && !outcomeDraft && <p className="banner error" role="alert">{actionError}</p>}
     <div className="room-body">
       <section className="thread" aria-label="Room conversation">
-        {outcome && <section className="outcome" aria-label="Room outcome">
-          <div className="outcome-inner">
-            <div className="heading"><h2>Room outcome</h2>
-              <button className="quiet" onClick={(event) => editOutcome(outcome, event.currentTarget)}>Edit outcome</button></div>
-            {room.outcomeFromEarlierBrief && <p><strong>From an earlier brief</strong> · Version {room.outcomeBriefVersion}</p>}
-            <p><LinkedText text={outcome.body} /></p>
-            {outcome.unresolved && <><h3>Unresolved disagreements</h3><p><LinkedText text={outcome.unresolved} /></p></>}
-            <button className="quiet" disabled={loadingHistory} onClick={() => jumpToMessage(outcome.sourceId)}>Source message #{outcome.sourceId}</button>
-          </div>
-        </section>}
+        <OutcomeCard
+          room={room}
+          agents={agents}
+          messages={messages}
+          byId={byId}
+          resolved={resolvedOutcome}
+          loadingHistory={loadingHistory}
+          onJump={jumpToMessage}
+          onEditOutcome={editOutcome}
+        />
         <h2 className="thread-heading">Conversation</h2>
         <div className="messages" ref={pane} onScroll={(event) => {
           if (detailsOpener) return;
@@ -806,10 +827,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
             {messages.length === 0 && <div className="empty"><span className="empty-icon" aria-hidden="true"><MessageSquare size={20} /></span><h3>No messages yet</h3>
               <p>{participating.length ? `${participating.map(({ name }) => name).join(", ")} joined the room.` : "Invite an agent or post an update here."}</p>
             </div>}
-            {messages.map((message, index) => {
+            {visibleMessages.map((message, index) => {
               const date = new Date(message.createdAt);
               const day = messageDate.format(date);
-              const previous = messages[index - 1];
+              const previous = visibleMessages[index - 1];
               return <Fragment key={message.id}>
                 {(!previous || messageDate.format(new Date(previous.createdAt)) !== day) &&
                   <p className="date-divider">{day}</p>}
@@ -821,6 +842,15 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
                   }, opener)} />
               </Fragment>;
             })}
+            {resolvedOutcome !== null && closingCount > 0 && (
+              <div className="closings-toggle-row">
+                <button type="button" className="closings-toggle" aria-expanded={showClosings} onClick={() => setShowClosings((current) => !current)}>
+                  {showClosings
+                    ? <>Hide {closingCount} closing {closingCount === 1 ? "summary" : "summaries"} <ChevronUp size={14} aria-hidden="true" /></>
+                    : <>Show {closingCount} closing {closingCount === 1 ? "summary" : "summaries"} <ChevronDown size={14} aria-hidden="true" /></>}
+                </button>
+              </div>
+            )}
           </div>
         </div>
         {hasUnread && <button className="new-messages" onClick={() => {
