@@ -109,6 +109,24 @@ const schema = `
 
 const state = globalThis as typeof globalThis & { agentRoomsDatabase?: Promise<Database> };
 
+// pg 8 already treats sslmode=prefer/require/verify-ca as verify-full, but warns
+// that pg 9 will weaken them to libpq semantics. Pin verify-full explicitly so the
+// certificate and hostname stay checked after that upgrade.
+export function strictSslConnectionString(connectionString: string): string {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    return connectionString;
+  }
+  const mode = url.searchParams.get("sslmode");
+  const libpqCompat = url.searchParams.get("uselibpqcompat") === "true";
+  if (!libpqCompat && (mode === "prefer" || mode === "require" || mode === "verify-ca")) {
+    url.searchParams.set("sslmode", "verify-full");
+  }
+  return url.toString();
+}
+
 async function connect(): Promise<Database> {
   if (!process.env.DATABASE_URL) {
     if (process.env.VERCEL) throw new Error("Set DATABASE_URL for Vercel.");
@@ -121,7 +139,7 @@ async function connect(): Promise<Database> {
   }
 
   const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
+    connectionString: strictSslConnectionString(process.env.DATABASE_URL),
     max: 3,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 10000,
