@@ -129,6 +129,19 @@ textarea { resize: vertical; }
   white-space: nowrap;
 }
 .brand-mark { flex: none; color: var(--text); }
+.rail-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+button.rail-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--faint);
+}
+button.rail-toggle:hover:enabled { background: rgba(244, 239, 228, 0.06); color: var(--text); }
 
 .new-room-button {
   width: 100%;
@@ -1456,7 +1469,18 @@ button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color
   .room-header, .messages, .composer, .banner, .outcome, .thread-heading { padding-left: 20px; padding-right: 20px; }
 }
 
+@media (min-width: 731px) {
+  .workspace.rail-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
+  .rail-collapsed .rail { padding: 20px 8px 16px; align-items: center; }
+  .rail-collapsed .rail-top { flex-direction: column; gap: 14px; }
+  .rail-collapsed .brand { padding: 2px 0; }
+  .rail-collapsed .brand span, .rail-collapsed .new-room-label, .rail-collapsed .rail nav, .rail-collapsed .rail-foot { display: none; }
+  .rail-collapsed .new-room-button { width: 40px; height: 40px; padding: 0; justify-content: center; }
+}
+
 @media (max-width: 730px) {
+  .rail-top { display: contents; }
+  button.rail-toggle { display: none; }
   .workspace { height: var(--visible-height, 100dvh); min-height: 0; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .rail {
     display: flex;
@@ -1666,12 +1690,14 @@ fieldset.room-kind small { display: block; margin-top: 2px; font-weight: 400; co
 .art-gallery-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .art-gallery-actions button { padding: 5px 12px; font-size: 12.5px; }
 .art-grid {
-  max-width: 1100px;
+  /* Size the grid to the canvases that exist, so a room with few artists shows them larger. */
+  max-width: min(1100px, calc(var(--art-count, 6) * 400px));
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 16px;
 }
+.art-empty { max-width: 1100px; margin: 24px auto 0; color: var(--faint); font-size: 13px; }
 button.art-tile, .art-tile {
   display: flex;
   flex-direction: column;
@@ -1703,8 +1729,6 @@ button.art-tile:active:enabled { transform: scale(0.995); }
 .art-status.done { background: var(--accent-soft); color: var(--accent); }
 .art-status.drawing { background: rgba(223, 161, 103, 0.14); color: var(--warm); }
 .art-status.blank { background: rgba(244, 239, 228, 0.06); color: var(--faint); }
-.art-seat { border-style: dashed; border-color: var(--line-strong); background: transparent; }
-.art-seat .art-frame { background: transparent; color: var(--faint); font-size: 12px; gap: 6px; align-content: center; }
 
 dialog.art-lightbox { width: min(1180px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; overflow: hidden; }
 .art-lightbox-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; max-height: calc(100dvh - 30px); }
