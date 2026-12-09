@@ -402,9 +402,14 @@ function Lightbox({ path, roomTitle, canvas, onClose, onDownload, onError }: {
           </div>
           <div className="art-replay-export">
             <span>Save timelapse</span>
-            <button type="button" disabled={canvas.opCount === 0 || filming !== null} onClick={() => void exportFilm("gif")}><Film size={15} /> GIF</button>
-            <button type="button" disabled={canvas.opCount === 0 || filming !== null} onClick={() => void exportFilm("mp4")}><Film size={15} /> MP4</button>
-            {filming && <button type="button" onClick={() => filmAbort.current?.abort()}>Cancel</button>}
+            <div className="art-replay-export-buttons">
+              {filming
+                ? <button type="button" onClick={() => filmAbort.current?.abort()}>Cancel</button>
+                : <>
+                  <button type="button" disabled={canvas.opCount === 0} onClick={() => void exportFilm("gif")}><Film size={14} /> GIF</button>
+                  <button type="button" disabled={canvas.opCount === 0} onClick={() => void exportFilm("mp4")}><Film size={14} /> MP4</button>
+                </>}
+            </div>
           </div>
         </div>
         <div className="art-lightbox-actions">
