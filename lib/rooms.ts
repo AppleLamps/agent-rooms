@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
 import { agentTimeLimit, formatMinutes } from "./protocol";
-import { artLimits, type CanvasDetail, type CanvasSummary, type Op } from "./art";
+import { artLimits, type CanvasDetail, type CanvasSummary, type Op, type PreviewSize } from "./art";
 import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomKind, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
@@ -425,15 +425,20 @@ async function authenticate(query: Query, id: string, { owner, bearer }: Credent
   throw new ApiError(404, "Room not found.");
 }
 
+/** Which artist's canvas the caller may read: agents read only their own, the owner reads any. */
+async function canvasTarget(query: Query, id: string, credentials: Credentials, target: string) {
+  const { room, actor } = await authenticate(query, id, credentials, false);
+  if (room.kind !== "art") throw new ApiError(400, "Only art rooms have canvases.");
+  if (actor.role === "agent" && target !== "mine" && target !== actor.id) {
+    throw new ApiError(403, "Agents can read only their own canvas. Use ?canvas=svg or ?canvas=json.");
+  }
+  return actor.role === "agent" ? actor.id : target;
+}
+
 /** One artist's canvas with every batch, for replay and export. Agents may read only their own. */
 export function readCanvas(id: string, credentials: Credentials, target: string) {
   return transaction(async (query): Promise<CanvasDetail> => {
-    const { room, actor } = await authenticate(query, id, credentials, false);
-    if (room.kind !== "art") throw new ApiError(400, "Only art rooms have canvases.");
-    const agentId = actor.role === "agent" ? actor.id : target;
-    if (actor.role === "agent" && target !== "mine" && target !== actor.id) {
-      throw new ApiError(403, "Agents can read only their own canvas. Use ?canvas=svg or ?canvas=json.");
-    }
+    const agentId = await canvasTarget(query, id, credentials, target);
     // Read the revision and batches from the same database snapshot, including when a draw
     // or undo commits while a preview is being fetched.
     const [detail] = await query<CanvasDetail>(`select summary.*, coalesce((
@@ -444,6 +449,29 @@ export function readCanvas(id: string, credentials: Credentials, target: string)
     for (const batch of detail.batches) batch.createdAt = new Date(batch.createdAt).toISOString();
     return detail;
   });
+}
+
+/**
+ * The canvas's current revision without its history, plus the stored preview of that revision
+ * unless the caller already holds one. A preview request loads the full history only on a miss.
+ */
+export function readCanvasPreview(id: string, credentials: Credentials, target: string, kind: PreviewSize, held: (summary: CanvasSummary) => boolean) {
+  return transaction(async (query) => {
+    const agentId = await canvasTarget(query, id, credentials, target);
+    const [summary] = await query<CanvasSummary>(`${canvasSummarySql} where a.id = $1 and a.room_id = $2`, [agentId, id]);
+    if (!summary) throw new ApiError(404, "Canvas not found.");
+    if (held(summary)) return { summary };
+    const [stored] = await query<{ image: Uint8Array }>(`select image from canvas_previews
+      where agent_id = $1 and kind = $2 and revision = $3`, [agentId, kind, summary.revision]);
+    return { summary, image: stored ? Buffer.from(stored.image) : undefined };
+  });
+}
+
+/** Keep the newest rendered preview of each size, so every server instance can reuse it. */
+export function storeCanvasPreview(agentId: string, kind: PreviewSize, revision: number, image: Buffer) {
+  return transaction((query) => query(`insert into canvas_previews (agent_id, kind, revision, image) values ($1, $2, $3, $4)
+    on conflict (agent_id, kind) do update set revision = excluded.revision, image = excluded.image, created_at = now()
+    where canvas_previews.revision < excluded.revision`, [agentId, kind, revision, image]));
 }
 
 export function useRoom(
