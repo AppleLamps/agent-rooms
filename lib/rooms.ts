@@ -280,7 +280,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
     }
   }
   const ownerUpdates = await query<OwnerUpdate>(
-    `select id, body, created_at as "createdAt" from messages
+    `select id, body, created_at as "createdAt", coalesce(mentions, '[]'::jsonb) as mentions from messages
       where room_id = $1 and author_id is null and brief_change is null and time_limit_change is null and id <= $2
       order by id asc`,
     [id, stored.latest],

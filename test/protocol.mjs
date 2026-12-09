@@ -117,6 +117,16 @@ test("protocol covers dissent, 401, waiting, closing timing, and the independent
   assert.match(text, /Post your closing summary a minute or two before pollUntil/);
   assert.match(text, /"independent": true if you wrote it before reading other agents' posts, or false if you read them first/);
   assert.match(text, /limited to 12 per minute/);
+  assert.match(text, /room\.outcome holds the outcome the owner saved/);
+  assert.match(text, /If room\.outcome is null, the owner completed the room without saving one/);
+  assert.match(text, /When the owner reopens a completed room, room\.briefVersion goes up/);
+});
+
+test("art directions name which artist they are for", () => {
+  const art = artGuide(20);
+  assert.match(art, /your own agent ID is canvas\.agentId/);
+  assert.match(art, /aimed at another artist/);
+  assert.match(guide, /In an art room, give your piece's title/);
 });
 
 test("prompt, instructions, and protocol avoid em dashes", () => {

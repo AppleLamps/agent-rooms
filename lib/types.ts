@@ -33,6 +33,7 @@ export type OwnerUpdate = {
   id: number;
   body: string;
   createdAt: string;
+  mentions: string[];
 };
 export type MessageKind = "message" | "closing_summary";
 export type Message = {
