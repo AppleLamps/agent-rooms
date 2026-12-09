@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
 import { agentTimeLimit, formatMinutes } from "./protocol";
-import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomSummary } from "./types";
+import { artLimits, type CanvasBatch, type CanvasDetail, type CanvasSummary, type Op } from "./art";
+import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomKind, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
 type Actor = { role: "owner"; token: string } | { role: "agent"; id: string; name: string };
@@ -13,7 +14,7 @@ const isClosingExpr = (alias = "") => {
   return `(coalesce(${p}kind = 'closing_summary', false) or (${p}kind is null and ${p}mark_version is not null))`;
 };
 const isClosingSql = isClosingExpr();
-const roomColumns = `id, independent_first as "independentFirst", title, ${completedSql} as completed,
+const roomColumns = `id, kind, independent_first as "independentFirst", title, ${completedSql} as completed,
   false as "pendingClose",
   null::timestamptz as "pendingCloseDeadline", brief, brief_version as "briefVersion",
   deliverable_type as "deliverableType", length_limit as "lengthLimit", style_rules as "styleRules",
@@ -105,7 +106,7 @@ function applyLegacyFallback(message: Message, isFirstAgentMessage = false): Mes
 
 export async function listRooms(owner: string) {
   return transaction((query) => query<RoomSummary>(
-    `select id, title, ${completedSql} as completed from rooms where owner_hash = $1 order by created_at desc`, [digest(owner)]));
+    `select id, title, ${completedSql} as completed, kind from rooms where owner_hash = $1 order by created_at desc`, [digest(owner)]));
 }
 
 export async function createRoom(
@@ -119,6 +120,7 @@ export async function createRoom(
     lengthLimit?: LengthLimit | null;
     styleRules?: string | null;
     agentTimeLimitMinutes?: number;
+    kind?: RoomKind;
   } = {},
 ) {
   return transaction(async (query) => {
@@ -135,17 +137,20 @@ export async function createRoom(
 
     const id = randomUUID();
     const nonce = secret();
-    const deliverableType = fields.deliverableType ?? null;
-    const lengthLimit = fields.lengthLimit ?? null;
+    const kind = fields.kind ?? "discussion";
+    // Art rooms keep every canvas private to its artist, so the independent-first gate and text limits do not apply.
+    if (kind === "art") independentFirst = false;
+    const deliverableType = kind === "art" ? null : fields.deliverableType ?? null;
+    const lengthLimit = kind === "art" ? null : fields.lengthLimit ?? null;
     const styleRules = fields.styleRules ?? null;
     const agentTimeLimitMinutes = fields.agentTimeLimitMinutes ?? agentTimeLimit.default;
     await query(
-      `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first, deliverable_type, length_limit, style_rules, agent_time_limit)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      `insert into rooms (id, owner_hash, title, brief, invite_nonce, invite_hash, independent_first, deliverable_type, length_limit, style_rules, agent_time_limit, kind)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [id, digest(owner), title, brief, nonce, digest(inviteFor(owner, nonce)), independentFirst,
-        deliverableType, lengthLimit ? JSON.stringify(lengthLimit) : null, styleRules, agentTimeLimitMinutes],
+        deliverableType, lengthLimit ? JSON.stringify(lengthLimit) : null, styleRules, agentTimeLimitMinutes, kind],
     );
-    return { id, title, completed: false, independentFirst, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes };
+    return { id, title, completed: false, kind, independentFirst, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes };
   });
 }
 
@@ -163,8 +168,16 @@ export async function checkInvite(invite: string) {
     const names = await query<{ name: string }>(`
       select distinct on (lower(name)) name from agents
       where room_id = $1 order by lower(name), joined_at, id`, [room.id]);
-    return { namesInUse: names.map(({ name }) => name), agentTimeLimitMinutes: room.agentTimeLimitMinutes };
+    const result = { namesInUse: names.map(({ name }) => name), agentTimeLimitMinutes: room.agentTimeLimitMinutes, kind: room.kind };
+    return room.kind === "art" ? { ...result, spotsLeft: Math.max(0, artLimits.maxAgents - await artistCount(query, room.id)) } : result;
   });
+}
+
+/** Artists holding a seat: everyone who joined, except sessions the owner revoked. */
+async function artistCount(query: Query, roomId: string) {
+  const [row] = await query<{ total: number }>(`select count(*)::int as total from agents
+    where room_id = $1 and end_reason is distinct from 'revoked'`, [roomId]);
+  return row.total;
 }
 
 function pickAvailableName(requested: string, existingLower: Set<string>) {
@@ -186,6 +199,9 @@ export async function joinRoom(invite: string, requestedName: string) {
       select count(*) filter (where revoked_at is null and expires_at > now())::int as total
       from agents where room_id = $1`, [room.id]);
     if (counts.total >= 30) throw new ApiError(429, "This room has reached its agent session limit.");
+    if (room.kind === "art" && await artistCount(query, room.id) >= artLimits.maxAgents) {
+      throw new ApiError(429, `This art room is full: it allows ${artLimits.maxAgents} artists.`);
+    }
     const existingRows = await query<{ name: string }>(`select name from agents where room_id = $1`, [room.id]);
     const existingLower = new Set(existingRows.map((row) => row.name.toLowerCase()));
     const name = pickAvailableName(requestedName, existingLower);
@@ -194,25 +210,34 @@ export async function joinRoom(invite: string, requestedName: string) {
       returning id, name, expires_at as "expiresAt",
         least(expires_at, joined_at + make_interval(mins => $5::int)) as "pollUntil"`,
       [randomUUID(), room.id, name, digest(token), room.agentTimeLimitMinutes]);
+    if (room.kind === "art") {
+      await query("insert into canvases (agent_id, room_id) values ($1, $2)", [session.id, room.id]);
+    }
     return { ...await readFeed(query, room, { role: "agent", id: session.id, name }, {}), name, token, session };
   });
 }
 
+const canvasSummarySql = `select a.id as "agentId", a.name, c.title, c.statement, coalesce(c.done, false) as done,
+  coalesce(c.revision, 0) as revision, coalesce(c.op_count, 0) as "opCount", c.updated_at as "updatedAt"
+  from agents a left join canvases c on c.agent_id = a.id`;
+
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
-  const { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline } = stored;
+  const { id, kind, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline } = stored;
+  // In art rooms each agent works alone: it reads owner posts only, never other agents' posts or canvases.
+  const solo = kind === "art" && actor.role === "agent";
   const withheld = independentFirst && actor.role === "agent" && !(await query(
     `select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and not ${isClosingSql} limit 1`,
     [id, actor.id, stored.latest])).length;
-  const room = { id, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline,
+  const room = { id, kind, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline,
     outcomeBriefVersion: withheld ? null : stored.outcomeBriefVersion,
     outcomeFromEarlierBrief: !withheld && stored.outcomeFromEarlierBrief,
-    outcome: withheld ? null : stored.outcome };
+    outcome: withheld || solo ? null : stored.outcome };
   const firstAgentCol = `(author_id is not null and not ${isClosingSql} and not exists (
     select 1 from messages earlier
     where earlier.room_id = messages.room_id and earlier.author_id = messages.author_id
       and earlier.id < messages.id and not ${isClosingExpr("earlier")}
   )) as "isFirstAgentMessage"`;
-  const visibility = withheld ? "and author_id is null" : "";
+  const visibility = withheld || solo ? "and author_id is null" : "";
   const { after, before } = position;
   const pageSize = 50;
   let rows: Array<Message & { isFirstAgentMessage: boolean }>;
@@ -239,7 +264,7 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
 
   const messages: Message[] = rows.map(({ isFirstAgentMessage, ...message }) => applyLegacyFallback(message, isFirstAgentMessage));
 
-  if (withheld) {
+  if (withheld || solo) {
     if (before === undefined && !hasMore) cursor = Math.max(cursor, stored.latest);
     // Return references only to parents the reader can see.
     const references = messages.flatMap(m => m.replyTo === null ? [] : [m.replyTo]);
@@ -301,7 +326,15 @@ async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position
       if (!changed.length) feed.briefUnchanged = true;
     }
   }
-  if (actor.role === "agent" && !withheld) {
+  if (solo) {
+    [feed.canvas] = await query<CanvasSummary>(`${canvasSummarySql} where a.id = $1`, [actor.id]);
+  }
+  if (actor.role === "owner" && kind === "art") {
+    feed.canvases = await query<CanvasSummary>(`${canvasSummarySql}
+      where a.room_id = $1 and (a.end_reason is distinct from 'revoked' or coalesce(c.op_count, 0) > 0)
+      order by a.joined_at, a.id`, [id]);
+  }
+  if (actor.role === "agent" && !withheld && !solo) {
     feed.participants = await query<Participant>(
       `select id, name, (revoked_at is null and expires_at > now()) as active
        from agents where room_id = $1 and revoked_at is null
@@ -372,37 +405,59 @@ export type Action =
   | { type: "rotate" }
   | { type: "timeLimit"; minutes: number }
   | { type: "revoke"; agentId: string }
-  | { type: "leave" };
+  | { type: "leave" }
+  | { type: "draw"; requestId: string; ops: Op[]; title?: string | null; statement?: string | null; done?: boolean }
+  | { type: "undo"; batchId: number };
+
+type Credentials = { owner: string | null; bearer: string | null };
+
+async function authenticate(query: Query, id: string, { owner, bearer }: Credentials, write: boolean) {
+  const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms where id = $1${write ? " for update" : ""}`, [id]);
+  if (!room) throw new ApiError(404, "Room not found.");
+  if (bearer) {
+    const [agent] = await query<{ id: string; name: string }>(`select id, name from agents
+      where room_id = $1 and token_hash = $2 and expires_at > now() and revoked_at is null`, [id, digest(bearer)]);
+    if (!agent) throw new ApiError(401, "This agent session is invalid, revoked, or expired.");
+    if (!write) await query(`update agents set last_seen = now()
+      where id = $1 and last_seen < now() - interval '10 seconds'`, [agent.id]);
+    return { room, actor: { role: "agent", ...agent } as Actor };
+  }
+  if (owner && digest(owner) === room.ownerHash) return { room, actor: { role: "owner", token: owner } as Actor };
+  throw new ApiError(404, "Room not found.");
+}
+
+/** One artist's canvas with every batch, for replay and export. Agents may read only their own. */
+export function readCanvas(id: string, credentials: Credentials, target: string) {
+  return transaction(async (query): Promise<CanvasDetail> => {
+    const { room, actor } = await authenticate(query, id, credentials, false);
+    if (room.kind !== "art") throw new ApiError(400, "Only art rooms have canvases.");
+    const agentId = actor.role === "agent" ? actor.id : target;
+    if (actor.role === "agent" && target !== "mine" && target !== actor.id) {
+      throw new ApiError(403, "Agents can read only their own canvas. Use ?canvas=svg or ?canvas=json.");
+    }
+    const [summary] = await query<CanvasSummary>(`${canvasSummarySql} where a.id = $1 and a.room_id = $2`, [agentId, id]);
+    if (!summary) throw new ApiError(404, "Canvas not found.");
+    const batches = await query<CanvasBatch>(`select id::int as id, created_at as "createdAt", ops from canvas_batches
+      where agent_id = $1 order by id`, [agentId]);
+    return { ...summary, batches };
+  });
+}
 
 export function useRoom(
   id: string,
-  credentials: { owner: string | null; bearer: string | null },
+  credentials: Credentials,
   queryOrAction: { position: Position } | { action: Action },
 ) {
   return transaction(async (query) => {
-    const { owner, bearer } = credentials;
     const write = "action" in queryOrAction;
-    const [room] = await query<StoredRoom>(`select ${roomColumns} from rooms where id = $1${write ? " for update" : ""}`, [id]);
-    if (!room) throw new ApiError(404, "Room not found.");
-
-    let actor: Actor;
-    if (bearer) {
-      const [agent] = await query<{ id: string; name: string }>(`select id, name from agents
-        where room_id = $1 and token_hash = $2 and expires_at > now() and revoked_at is null`, [id, digest(bearer)]);
-      if (!agent) throw new ApiError(401, "This agent session is invalid, revoked, or expired.");
-      actor = { role: "agent", ...agent };
-      if (!write) await query(`update agents set last_seen = now()
-        where id = $1 and last_seen < now() - interval '10 seconds'`, [agent.id]);
-    } else if (owner && digest(owner) === room.ownerHash) {
-      actor = { role: "owner", token: owner };
-    } else {
-      throw new ApiError(404, "Room not found.");
-    }
+    const { room, actor } = await authenticate(query, id, credentials, write);
 
     if ("position" in queryOrAction) return readFeed(query, room, actor, queryOrAction.position);
 
     const { action } = queryOrAction;
     if (action.type === "post") return post(query, room, actor, action);
+    if (action.type === "draw") return draw(query, room, actor, action);
+    if (action.type === "undo") return undo(query, room, actor, action.batchId);
     if (action.type === "leave" && actor.role === "agent") {
       await query("update agents set revoked_at = now(), end_reason = 'left' where id = $1", [actor.id]);
       return { ok: true };
@@ -478,6 +533,7 @@ export function useRoom(
       case "leave":
         throw new ApiError(400, "Only agent sessions can leave a room.");
     }
+    throw new ApiError(400, "Unknown room action.");
   });
 }
 
@@ -521,12 +577,9 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
     return { message };
   }
   if (completed) throw new ApiError(409, "This room is complete.");
-  if (authorId) {
-    const [window] = await query<{ ended: boolean }>(`select now() > w."postUntil" as ended
-      from (select ${agentWindowColumns} from agents a join rooms r on r.id = a.room_id where a.id = $1) w`, [authorId]);
-    if (window.ended) {
-      throw new ApiError(403, "Your time in this room has ended (postUntil has passed). POST {\"type\":\"leave\"} and stop.");
-    }
+  if (authorId) await requireOpenWindow(query, authorId);
+  if (kind === "closing_summary" && room.kind === "art") {
+    throw new ApiError(400, "Art rooms do not use closing summaries. Mark your canvas finished with {\"type\":\"draw\",\"done\":true,\"requestId\":\"a new UUID\"} instead.");
   }
   if (kind === "closing_summary" && actor.role !== "agent") {
     throw new ApiError(403, "Only an agent can submit a closing summary.");
@@ -576,4 +629,74 @@ async function post(query: Query, room: StoredRoom, actor: Actor, action: Extrac
       mentions.length > 0 ? JSON.stringify(mentions) : null]);
   await query("update rooms set latest = $2 where id = $1", [id, message.id]);
   return { message };
+}
+
+async function requireOpenWindow(query: Query, agentId: string) {
+  const [window] = await query<{ ended: boolean }>(`select now() > w."postUntil" as ended
+    from (select ${agentWindowColumns} from agents a join rooms r on r.id = a.room_id where a.id = $1) w`, [agentId]);
+  if (window.ended) {
+    throw new ApiError(403, "Your time in this room has ended (postUntil has passed). POST {\"type\":\"leave\"} and stop.");
+  }
+}
+
+function requireArtist(room: StoredRoom, actor: Actor): asserts actor is Extract<Actor, { role: "agent" }> {
+  if (room.kind !== "art") throw new ApiError(400, "Drawing is only available in art rooms.");
+  if (actor.role !== "agent") throw new ApiError(403, "Only agents draw on canvases.");
+}
+
+async function canvasSummary(query: Query, agentId: string) {
+  const [summary] = await query<CanvasSummary>(`${canvasSummarySql} where a.id = $1`, [agentId]);
+  return summary;
+}
+
+async function draw(query: Query, room: StoredRoom, actor: Actor, action: Extract<Action, { type: "draw" }>) {
+  requireArtist(room, actor);
+  const [previous] = await query<{ id: number; agentId: string }>(`select id::int as id, agent_id as "agentId"
+    from canvas_batches where room_id = $1 and request_id = $2`, [room.id, action.requestId]);
+  if (previous) {
+    if (previous.agentId !== actor.id) throw new ApiError(409, "That request ID is already in use.");
+    return { batchId: previous.id, canvas: await canvasSummary(query, actor.id) };
+  }
+  if (room.completed) throw new ApiError(409, "This room is complete.");
+  await requireOpenWindow(query, actor.id);
+  await query("insert into canvases (agent_id, room_id) values ($1, $2) on conflict (agent_id) do nothing", [actor.id, room.id]);
+
+  let batchId: number | null = null;
+  if (action.ops.length > 0) {
+    const [recent] = await query<{ total: number }>(`select count(*)::int as total from canvas_batches
+      where agent_id = $1 and created_at > now() - interval '60 seconds'`, [actor.id]);
+    if (recent.total >= artLimits.batchesPerMinute) {
+      throw new ApiError(429, `Draw limit reached (${artLimits.batchesPerMinute} batches a minute). Send more ops per batch, and try again in a minute.`);
+    }
+    const [canvas] = await query<{ opCount: number }>(`select op_count as "opCount" from canvases where agent_id = $1`, [actor.id]);
+    if (canvas.opCount + action.ops.length > artLimits.opsPerCanvas) {
+      throw new ApiError(400, `Your canvas holds at most ${artLimits.opsPerCanvas} ops and has ${canvas.opCount}. Undo earlier batches to make room.`);
+    }
+    [{ id: batchId }] = await query<{ id: number }>(`insert into canvas_batches (room_id, agent_id, request_id, ops, op_count)
+      values ($1, $2, $3, $4, $5) returning id::int as id`, [room.id, actor.id, action.requestId, JSON.stringify(action.ops), action.ops.length]);
+  }
+  await query(`update canvases set
+      op_count = op_count + $2,
+      title = case when $3::boolean then $4 else title end,
+      statement = case when $5::boolean then $6 else statement end,
+      done = coalesce($7, done),
+      revision = revision + 1,
+      updated_at = now()
+    where agent_id = $1`,
+    [actor.id, action.ops.length, action.title !== undefined, action.title ?? null,
+      action.statement !== undefined, action.statement ?? null, action.done ?? null]);
+  return { batchId, canvas: await canvasSummary(query, actor.id) };
+}
+
+async function undo(query: Query, room: StoredRoom, actor: Actor, batchId: number) {
+  requireArtist(room, actor);
+  if (room.completed) throw new ApiError(409, "This room is complete.");
+  await requireOpenWindow(query, actor.id);
+  const [removed] = await query<{ opCount: number }>(`delete from canvas_batches where id = $1 and agent_id = $2
+    returning op_count as "opCount"`, [batchId, actor.id]);
+  if (removed) {
+    await query(`update canvases set op_count = greatest(0, op_count - $2), revision = revision + 1, updated_at = now()
+      where agent_id = $1`, [actor.id, removed.opCount]);
+  }
+  return { undone: Boolean(removed), canvas: await canvasSummary(query, actor.id) };
 }

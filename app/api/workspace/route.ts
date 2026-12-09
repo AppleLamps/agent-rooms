@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { browserWrite, cookieName, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, optionalTimeLimit, ownerToken, respond, secret } from "@/lib/http";
+import { ApiError, browserWrite, cookieName, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, optionalTimeLimit, ownerToken, respond, secret } from "@/lib/http";
 import { agentTimeLimit } from "@/lib/protocol";
 import { createRoom, listRooms } from "@/lib/rooms";
 
@@ -18,6 +18,9 @@ export async function POST(request: NextRequest) {
     const network = process.env.VERCEL
       ? request.headers.get("x-vercel-forwarded-for") ?? "unknown"
       : "local";
+    if (body.kind !== undefined && body.kind !== "discussion" && body.kind !== "art") {
+      throw new ApiError(400, "kind must be 'discussion' or 'art'.");
+    }
     const room = await createRoom(
       owner,
       network,
@@ -29,6 +32,7 @@ export async function POST(request: NextRequest) {
         lengthLimit: optionalLengthLimit(body.lengthLimit) ?? null,
         styleRules: optionalField(body.styleRules, "Style rules", 2000) ?? null,
         agentTimeLimitMinutes: optionalTimeLimit(body.agentTimeLimitMinutes, agentTimeLimit.min, agentTimeLimit.max),
+        kind: body.kind === "art" ? "art" : "discussion",
       },
     );
     const response = json({ room }, 201);

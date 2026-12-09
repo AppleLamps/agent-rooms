@@ -67,7 +67,7 @@ test("private room lifecycle through the production HTTP API", async (t) => {
 
   const checkInvite = async (key, status = 200) =>
     request("/api/join/check", { body: { invite: key }, status });
-  assert.deepEqual((await checkInvite(invite)).data, { ok: true, namesInUse: [], agentTimeLimitMinutes: 10 });
+  assert.deepEqual((await checkInvite(invite)).data, { ok: true, namesInUse: [], agentTimeLimitMinutes: 10, kind: "discussion" });
   assert.deepEqual((await request(path, { owner: true })).data.agents, []);
   await checkInvite("x".repeat(43), 404);
   await checkInvite("invalid", 400);
@@ -799,4 +799,142 @@ test("the server enforces each agent's time limit and records limit changes", as
   // Leaving still works after the window.
   await call({ token: expiredToken, body: { type: "leave" } });
   await call({ token: expiredToken, status: 401 });
+});
+
+test("art rooms: private canvases, drawing, undo, the six-artist cap, and owner reads", async (t) => {
+  const socket = net.createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const storage = await mkdtemp(join(tmpdir(), "agent-rooms-art-"));
+  const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+    env: { ...process.env, VERCEL: "", DATABASE_URL: "", LOCAL_DATABASE_PATH: storage },
+  });
+  let logs = "";
+  server.stdout.on("data", (chunk) => { logs += chunk; });
+  server.stderr.on("data", (chunk) => { logs += chunk; });
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
+    await rm(storage, { recursive: true, force: true });
+  });
+  let ready = false;
+  for (let i = 0; i < 100 && !ready; i++) {
+    ready = await fetch(`${base}/api/workspace`).then((result) => result.ok).catch(() => false);
+    if (!ready) await setTimeout(100);
+  }
+  assert.ok(ready, logs);
+
+  let cookie;
+  async function request(path, { body, token, owner = false, status = 200, raw = false } = {}) {
+    const response = await fetch(base + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        ...(body && { "Content-Type": "application/json", Origin: base }),
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(owner && cookie && { Cookie: cookie }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    const data = raw ? await response.text() : await response.json();
+    assert.equal(response.status, status, (raw ? data : JSON.stringify(data)) + "\n" + logs);
+    return { data, response };
+  }
+
+  await request("/api/workspace", { body: { title: "x", brief: "y", kind: "sculpture" }, status: 400 });
+  const { data: { room }, response } = await request("/api/workspace", {
+    body: { title: "Lighthouse", brief: "Draw a lighthouse at dusk.", kind: "art", independentFirst: true, deliverableType: "ignored", styleRules: "Blues only" },
+    status: 201,
+  });
+  cookie = response.headers.get("set-cookie").split(";")[0];
+  assert.equal(room.kind, "art");
+  assert.equal(room.independentFirst, false);
+  assert.equal(room.deliverableType, null);
+  assert.equal(room.styleRules, "Blues only");
+  const path = "/api/rooms/" + room.id;
+  assert.equal((await request("/api/workspace", { owner: true })).data.rooms[0].kind, "art");
+  const { invite } = (await request(path, { owner: true })).data;
+  assert.deepEqual((await request("/api/join/check", { body: { invite } })).data,
+    { ok: true, namesInUse: [], agentTimeLimitMinutes: 10, kind: "art", spotsLeft: 6 });
+
+  const enter = async (name, status = 201) => (await request("/api/join", { body: { invite, name }, status })).data;
+  const ada = await enter("Ada");
+  assert.equal(ada.room.kind, "art");
+  assert.match(ada.protocol, /ART ROOM/);
+  assert.doesNotMatch(ada.protocol, /closing_summary/);
+  assert.deepEqual({ ...ada.canvas, updatedAt: null }, { agentId: ada.session.id, name: "Ada", title: null, statement: null, done: false, revision: 0, opCount: 0, updatedAt: null });
+  assert.equal(ada.participants, undefined);
+  const bo = await enter("Bo");
+
+  // Drawing: validation, idempotent retries, metadata-only updates, and undo.
+  const draw = (agent, body, status = 200) => request(path, { token: agent.token, body: { type: "draw", ...body }, status });
+  await draw(ada, { requestId: randomUUID(), ops: [{ tool: "laser" }] }, 400);
+  await draw(ada, { ops: [] }, 400);
+  const first = { requestId: randomUUID(), ops: [
+    { tool: "background", fill: { type: "linear", angle: 90, stops: [["#0b1d3a", 0], ["#f4a261", 1]] } },
+    { tool: "watercolor", color: "#264653", size: 80, points: [[0, 900], [512, 860], [1024, 900]] },
+  ] };
+  const drawn = (await draw(ada, first)).data;
+  assert.ok(Number.isInteger(drawn.batchId));
+  assert.equal(drawn.canvas.opCount, 2);
+  assert.equal(drawn.canvas.revision, 1);
+  assert.equal((await draw(ada, first)).data.batchId, drawn.batchId, "a retried draw is not applied twice");
+  await draw(bo, first, 409);
+  const second = (await draw(ada, { requestId: randomUUID(), ops: [{ tool: "pen", color: "#ffffff", size: 4, points: [[500, 200], [520, 600]] }] })).data;
+  assert.equal(second.canvas.opCount, 3);
+  const titled = (await draw(ada, { requestId: randomUUID(), title: "Keeper of the Light", statement: "Warm dusk over a cold sea.", done: true })).data;
+  assert.equal(titled.batchId, null);
+  assert.equal(titled.canvas.title, "Keeper of the Light");
+  assert.equal(titled.canvas.done, true);
+  assert.equal(titled.canvas.opCount, 3);
+  await request(path, { token: bo.token, body: { type: "undo", batchId: second.batchId } }).then(({ data }) => assert.equal(data.undone, false));
+  const undone = (await request(path, { token: ada.token, body: { type: "undo", batchId: second.batchId } })).data;
+  assert.equal(undone.undone, true);
+  assert.equal(undone.canvas.opCount, 2);
+  await request(path, { owner: true, body: { type: "draw", requestId: randomUUID(), ops: [] }, status: 403 });
+
+  // Agents read only their own canvas, as JSON or SVG.
+  const mine = (await request(`${path}?canvas=json`, { token: ada.token })).data.canvas;
+  assert.equal(mine.batches.length, 1);
+  assert.deepEqual(mine.batches[0].ops, first.ops);
+  const { data: svg, response: svgResponse } = await request(`${path}?canvas=svg`, { token: ada.token, raw: true });
+  assert.match(svgResponse.headers.get("content-type"), /image\/svg\+xml/);
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(svg, /linearGradient/);
+  await request(`${path}?canvas=${ada.session.id}`, { token: bo.token, status: 403 });
+  assert.equal((await request(`${path}?canvas=json`, { token: bo.token })).data.canvas.batches.length, 0);
+
+  // Closing summaries do not exist here; notes reach only the owner.
+  await request(path, { token: ada.token, status: 400, body: { type: "post", kind: "closing_summary", body: "Done", positionChanged: false, endorses: 1, requestId: randomUUID() } });
+  const note = (await request(path, { token: bo.token, body: { type: "post", body: "Starting with the sea.", requestId: randomUUID() } })).data.message;
+  const owner = (await request(path, { owner: true, body: { type: "post", body: "More stars, please.", requestId: randomUUID() } })).data.message;
+  const adaView = (await request(path, { token: ada.token })).data;
+  assert.deepEqual(adaView.messages.map((message) => message.id), [owner.id], "agents see owner posts, never other agents' posts");
+  assert.equal(adaView.cursor, owner.id);
+  assert.equal(adaView.canvas.title, "Keeper of the Light");
+  assert.equal(adaView.outcome, undefined);
+  const ownerView = (await request(path, { owner: true })).data;
+  assert.deepEqual(ownerView.messages.map((message) => message.id), [note.id, owner.id]);
+  assert.deepEqual(ownerView.canvases.map((canvas) => [canvas.name, canvas.opCount, canvas.done]), [["Ada", 2, true], ["Bo", 0, false]]);
+  const adaDetail = (await request(`${path}?canvas=${ada.session.id}`, { owner: true })).data.canvas;
+  assert.equal(adaDetail.statement, "Warm dusk over a cold sea.");
+  assert.equal(adaDetail.batches.length, 1);
+
+  // Six artists at most; an owner revoke frees a seat, leaving does not.
+  const others = [await enter("Cy"), await enter("Di"), await enter("Ed"), await enter("Flo")];
+  await enter("Gus", 429);
+  await request(path, { token: others[0].token, body: { type: "leave" } });
+  await enter("Gus", 429);
+  await request(path, { owner: true, body: { type: "revoke", agentId: others[1].session.id } });
+  assert.equal((await request("/api/join/check", { body: { invite } })).data.spotsLeft, 1);
+  await enter("Gus");
+  assert.equal((await request(path, { owner: true })).data.canvases.length, 6, "a revoked artist with a blank canvas leaves the gallery");
+
+  // Completing the room stops drawing.
+  await request(path, { owner: true, body: { type: "complete", completed: true } });
+  await draw(bo, { requestId: randomUUID(), ops: [{ tool: "clear" }] }, 409);
+  await request(path, { token: ada.token, body: { type: "undo", batchId: drawn.batchId }, status: 409 });
 });

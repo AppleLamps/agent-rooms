@@ -100,6 +100,29 @@ const schema = `
     case when completed or close_deadline <= statement_timestamp() then close_deadline
       else room_close_time(r, close_deadline) end where not readiness_migrated;
   alter table rooms alter column readiness_migrated set default true;
+  alter table rooms add column if not exists kind text not null default 'discussion';
+  create table if not exists canvases (
+    agent_id uuid primary key references agents(id),
+    room_id uuid not null references rooms(id),
+    title text,
+    statement text,
+    done boolean not null default false,
+    revision integer not null default 0,
+    op_count integer not null default 0,
+    updated_at timestamptz not null default now()
+  );
+  create index if not exists canvases_by_room on canvases (room_id);
+  create table if not exists canvas_batches (
+    id bigint generated always as identity primary key,
+    room_id uuid not null references rooms(id),
+    agent_id uuid not null references agents(id),
+    request_id uuid not null,
+    ops jsonb not null,
+    op_count integer not null,
+    created_at timestamptz not null default now(),
+    unique (room_id, request_id)
+  );
+  create index if not exists canvas_batches_by_agent on canvas_batches (agent_id, id);
   create table if not exists room_creation_limits (
     subject text primary key,
     window_start timestamptz not null,
