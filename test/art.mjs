@@ -90,3 +90,14 @@ test("previews bound expensive texture and spray while preserving the export", (
   assert.ok(preview.length < full.length * 0.65);
   assert.equal(renderSvg(ops), full);
 });
+
+test("timelapse frames are evenly spaced and always end on the finished canvas", async () => {
+  const { framePositions, timelapse } = await import("../app/art-export.ts");
+  assert.deepEqual(framePositions(0), []);
+  assert.deepEqual(framePositions(3), [1, 2, 3]);
+  const many = framePositions(1501);
+  assert.ok(many.length <= timelapse.frames + 1);
+  assert.equal(many.at(-1), 1501);
+  assert.ok(many.every((shown, index) => index === 0 || shown > many[index - 1]));
+  assert.deepEqual(framePositions(160, 80), Array.from({ length: 80 }, (_, index) => (index + 1) * 2));
+});

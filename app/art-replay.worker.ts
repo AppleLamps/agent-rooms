@@ -1,6 +1,6 @@
 import { previewSizes, renderSvg, type CanvasDetail, type Op } from "../lib/art";
 
-export type ReplayRequest = { type: "load"; url: string } | { type: "frame"; shown: number };
+export type ReplayRequest = { type: "load"; url: string } | { type: "frame"; shown: number; size?: number };
 export type ReplayResult =
   | { type: "loaded"; total: number; batches: number }
   | { type: "frame"; shown: number; image: Blob }
@@ -19,7 +19,7 @@ self.onmessage = async ({ data }: MessageEvent<ReplayRequest>) => {
       send({ type: "loaded", total: ops.length, batches: canvas.batches.length });
     } else {
       const shown = Math.min(data.shown, ops.length);
-      const svg = renderSvg(ops.slice(0, shown), { size: previewSizes.tile, preview: true });
+      const svg = renderSvg(ops.slice(0, shown), { size: data.size ?? previewSizes.tile, preview: true });
       send({ type: "frame", shown, image: new Blob([svg], { type: "image/svg+xml" }) });
     }
   } catch {

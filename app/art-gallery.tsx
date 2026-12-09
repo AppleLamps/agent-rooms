@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { Download, Images, LayoutGrid, Pause, Play, X } from "lucide-react";
+import { Download, Film, Images, LayoutGrid, Pause, Play, X } from "lucide-react";
 import { artLimits, canvasSize, type CanvasSummary, type PreviewSize } from "@/lib/art";
 import type { ReplayRequest, ReplayResult } from "./art-replay.worker";
+import type { TimelapseFormat } from "./art-export";
 import { zip } from "@/lib/zip";
 
 const refreshGap = 3000;
@@ -225,11 +226,13 @@ function statusOf(canvas: CanvasSummary) {
   return { tone: "blank", label: "Blank canvas" };
 }
 
-function Lightbox({ path, canvas, onClose, onDownload }: {
+function Lightbox({ path, roomTitle, canvas, onClose, onDownload, onError }: {
   path: string;
+  roomTitle: string;
   canvas: CanvasSummary;
   onClose: () => void;
   onDownload: (canvas: CanvasSummary, format: "png" | "svg") => void;
+  onError: (message: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -240,6 +243,8 @@ function Lightbox({ path, canvas, onClose, onDownload }: {
   const [frame, setFrame] = useState<{ url: string; shown: number } | null>(null);
   const [position, setPosition] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [filming, setFilming] = useState<{ format: TimelapseFormat; done: number; total: number } | null>(null);
+  const filmAbort = useRef<AbortController | null>(null);
   const requestedFrame = useRef<number | null>(null);
   const pendingFrame = useRef(false);
   const { url, failed } = useArtPreview(path, canvas, "detail", position === null);
@@ -259,7 +264,29 @@ function Lightbox({ path, canvas, onClose, onDownload }: {
     };
   }, []);
 
-  useEffect(() => () => { worker.current?.terminate(); }, []);
+  useEffect(() => () => {
+    worker.current?.terminate();
+    filmAbort.current?.abort();
+  }, []);
+
+  async function exportFilm(format: TimelapseFormat) {
+    const controller = new AbortController();
+    filmAbort.current = controller;
+    setFilming({ format, done: 0, total: 0 });
+    try {
+      const { exportTimelapse } = await import("./art-export");
+      const film = await exportTimelapse(canvasPath(path, canvas), format,
+        (done, total) => { if (!controller.signal.aborted) setFilming({ format, done, total }); }, controller.signal);
+      if (!controller.signal.aborted) saveBlob(film, `${slug(roomTitle)}-${slug(canvas.title || canvas.name)}-timelapse.${format}`);
+    } catch (error) {
+      if (!controller.signal.aborted) onError(error instanceof Error && error.name === "TimelapseError" ? error.message : "Could not make the timelapse.");
+    } finally {
+      if (filmAbort.current === controller) {
+        filmAbort.current = null;
+        setFilming(null);
+      }
+    }
+  }
 
   const frameUrl = frame?.url;
   useEffect(() => () => { if (frameUrl) URL.revokeObjectURL(frameUrl); }, [frameUrl]);
@@ -357,6 +384,7 @@ function Lightbox({ path, canvas, onClose, onDownload }: {
             <span>{shown} of {total} ops{replay && position !== null ? ` · ${replay.batches} ${replay.batches === 1 ? "batch" : "batches"}` : ""}</span>
           </div>
           {loadingReplay && <p role="status">Loading replay…</p>}
+          {filming && <p role="status">Making {filming.format === "gif" ? "GIF" : "MP4"}…{filming.total ? ` ${filming.done} of ${filming.total} frames` : ""}</p>}
           {replayError && <p role="status">Could not load the replay.</p>}
           <div className="art-replay-controls">
             <button type="button" className="icon" disabled={total === 0 || loadingReplay} aria-label={playing ? "Pause replay" : "Play replay"} onClick={() => {
@@ -371,6 +399,12 @@ function Lightbox({ path, canvas, onClose, onDownload }: {
               else if (position === null) startReplay(value, false);
               else setPosition(value);
             }} />
+          </div>
+          <div className="art-replay-export">
+            <span>Save timelapse</span>
+            <button type="button" disabled={canvas.opCount === 0 || filming !== null} onClick={() => void exportFilm("gif")}><Film size={15} /> GIF</button>
+            <button type="button" disabled={canvas.opCount === 0 || filming !== null} onClick={() => void exportFilm("mp4")}><Film size={15} /> MP4</button>
+            {filming && <button type="button" onClick={() => filmAbort.current?.abort()}>Cancel</button>}
           </div>
         </div>
         <div className="art-lightbox-actions">
@@ -447,7 +481,7 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
         {canvases.map((canvas) => <ArtTile key={canvas.agentId} path={path} canvas={canvas} gallery={gallery}
           scrollingUntil={scrollingUntil} enabled={!open} onOpen={() => setOpenId(canvas.agentId)} />)}
       </div>}
-    {open && <Lightbox key={open.agentId} path={path} canvas={open} onClose={() => setOpenId(null)}
-      onDownload={(canvas, format) => void download(canvas, format)} />}
+    {open && <Lightbox key={open.agentId} path={path} roomTitle={roomTitle} canvas={open} onClose={() => setOpenId(null)}
+      onDownload={(canvas, format) => void download(canvas, format)} onError={onError} />}
   </section>;
 }
