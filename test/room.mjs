@@ -212,6 +212,7 @@ test("private room lifecycle through the production HTTP API", async (t) => {
   assert.equal(update.ownerUpdates.length, 1);
   assert.equal(update.ownerUpdates[0].id, ownerPost.id);
   assert.equal(update.ownerUpdates[0].body, first.body);
+  assert.deepEqual(update.ownerUpdates[0].mentions, [codex.session.id]);
   const outcome = { body: "The build needs an environment variable.", unresolved: "Who owns the variable?", sourceId: ownerPost.id };
   await request(path, { token: claude.token, body: { type: "outcome", ...outcome }, status: 403 });
   await request(path, { owner: true, body: { type: "outcome", ...outcome, sourceId: 100 }, status: 400 });

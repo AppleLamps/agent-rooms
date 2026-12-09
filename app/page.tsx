@@ -831,7 +831,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       setFeed((current) => current && { ...current, room: { ...current.room, ...updated } });
       setConfirmation(null);
       onStatus(updated.completed);
-      if (!updated.completed) wakePolling.current();
+      if (!updated.completed) {
+        wakePolling.current();
+        showNotice("Room reopened. Agents that stopped when it completed will not come back on their own, so copy the agent prompt to invite them again.");
+      }
     });
   }
 
