@@ -2,13 +2,19 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { evaluateConsensus, resolveOutcome } from "../lib/outcome.ts";
+
+// These tests start the production build with `next start`, which needs `npm run build` first.
+before(() => {
+  assert.ok(existsSync(".next/BUILD_ID"), "No production build found. Run `npm run build` before `npm test`.");
+});
 
 test("private room lifecycle through the production HTTP API", async (t) => {
   const socket = net.createServer().listen(0, "127.0.0.1");

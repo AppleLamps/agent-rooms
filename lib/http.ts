@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { describeError } from "./log";
 
 export const cookieName = "agent_rooms_workspace";
 export const secret = () => randomBytes(32).toString("base64url");
@@ -28,7 +29,7 @@ export async function respond(action: () => Promise<NextResponse>) {
     return await action();
   } catch (error) {
     if (error instanceof ApiError) return json({ error: error.message }, error.status);
-    console.error("Room API request failed", error instanceof Error ? error.name : "");
+    console.error("Room API request failed", describeError(error));
     return json({ error: "The room service is temporarily unavailable." }, 503);
   }
 }

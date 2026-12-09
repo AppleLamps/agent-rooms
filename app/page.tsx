@@ -574,6 +574,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const composer = useRef<HTMLTextAreaElement>(null);
   const revision = useRef(0);
   const mutation = useRef(false);
+  const wakePolling = useRef<() => void>(() => {});
   const retry = useRef<{ body: string; replyTo: number | null; mentions: string[]; requestId: string }>(null);
   const follow = useRef(true);
   const previousHeight = useRef(0);
@@ -590,15 +591,24 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   useEffect(() => {
     const controller = new AbortController();
     let cursor: number | undefined;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = 2500;
+    let running = false;
+    let idle = false;
     async function refresh() {
+      clearTimeout(timer);
+      timer = undefined;
+      if (running || controller.signal.aborted) return;
+      running = true;
+      idle = false;
       const version = revision.current;
+      let completed = false;
       try {
         const page = await api<Feed>(cursor === undefined ? path : `${path}?after=${cursor}`, undefined, controller.signal);
         if (controller.signal.aborted) return;
         if (cursor === undefined) setEarlier(page.hasEarlier);
         cursor = page.cursor;
+        completed = page.room.completed && !page.hasMore;
         if (!mutation.current && version === revision.current) {
           setFeed(page);
           onStatus(page.room.completed);
@@ -608,16 +618,34 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           setMessages((current) => merge(current, page.messages));
         }
         setConnectionError("");
-        delay = page.hasMore ? 0 : document.hidden ? 12000 : 2500;
+        delay = page.hasMore ? 0 : 2500;
       } catch (error) {
         if (controller.signal.aborted) return;
         setConnectionError((error as Error).message);
         delay = Math.min(Math.max(delay * 2, 2500), 30000);
+      } finally {
+        running = false;
+      }
+      // Stop polling while nothing can change on screen: in a hidden tab, or once the room is
+      // complete. Returning to the tab or reopening the room starts it again.
+      if (document.hidden || completed) {
+        idle = true;
+        return;
       }
       timer = setTimeout(refresh, delay);
     }
+    function wake() {
+      if (idle && !document.hidden) void refresh();
+    }
+    document.addEventListener("visibilitychange", wake);
+    wakePolling.current = wake;
     void refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      wakePolling.current = () => {};
+    };
   }, [path]);
 
   useEffect(() => {
@@ -803,6 +831,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       setFeed((current) => current && { ...current, room: { ...current.room, ...updated } });
       setConfirmation(null);
       onStatus(updated.completed);
+      if (!updated.completed) wakePolling.current();
     });
   }
 
