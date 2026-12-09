@@ -242,8 +242,65 @@ export function parseOps(value: unknown): Op[] {
 
 /* ---------- Rendering ---------- */
 
-// Filters cover the whole drawable area: a bounding-box region clips wide strokes and drops straight lines.
-const region = `filterUnits="userSpaceOnUse" x="${-canvasSize / 2}" y="${-canvasSize / 2}" width="${canvasSize * 2}" height="${canvasSize * 2}"`;
+/**
+ * The area a filter works on, in canvas units: the op's bounds plus room for its stroke width, texture
+ * displacement, and blur, clipped to the visible canvas. Filter cost grows with this area, so it must stay
+ * tight; a bounding-box (objectBoundingBox) region would clip wide strokes and drop straight lines.
+ */
+export function filterRegion(op: Op) {
+  const blur = "blur" in op && op.blur ? op.blur : 0;
+  let x0: number, y0: number, x1: number, y1: number, pad: number;
+  const around = (cx: number, cy: number, r: number) => { x0 = cx - r; y0 = cy - r; x1 = cx + r; y1 = cy + r; };
+  const ofPoints = (pts: Point[]) => {
+    x0 = Infinity; y0 = Infinity; x1 = -Infinity; y1 = -Infinity;
+    for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  };
+  switch (op.tool) {
+    case "rect": {
+      if (op.rotate) around(op.x + op.w / 2, op.y + op.h / 2, Math.hypot(op.w, op.h) / 2);
+      else { x0 = op.x; y0 = op.y; x1 = op.x + op.w; y1 = op.y + op.h; }
+      pad = (op.size ?? 4) / 2;
+      break;
+    }
+    case "ellipse":
+      if (op.rotate) around(op.cx, op.cy, Math.max(op.rx, op.ry));
+      else { x0 = op.cx - op.rx; y0 = op.cy - op.ry; x1 = op.cx + op.rx; y1 = op.cy + op.ry; }
+      pad = (op.size ?? 4) / 2;
+      break;
+    case "polygon": {
+      ofPoints(op.points);
+      if (op.rotate) {
+        const cx = (x0! + x1!) / 2, cy = (y0! + y1!) / 2;
+        around(cx, cy, Math.max(...op.points.map(([x, y]) => Math.hypot(x - cx, y - cy))));
+      }
+      pad = (op.size ?? 4) / 2;
+      break;
+    }
+    case "text": {
+      const reach = op.size * op.text.length * 0.65 + op.size;
+      if (op.rotate) around(op.x, op.y, reach);
+      else { x0 = op.x - reach; y0 = op.y - op.size * 1.3; x1 = op.x + reach; y1 = op.y + op.size * 0.5; }
+      pad = 0;
+      break;
+    }
+    case "path": case "background": case "clear":
+      x0 = 0; y0 = 0; x1 = canvasSize; y1 = canvasSize; pad = 0;
+      break;
+    default: {
+      ofPoints(op.points);
+      const glow = op.tool === "airbrush" ? Math.max(1, op.size * 0.35) * 3 : 0;
+      const spray = op.tool === "spray" ? op.size / 2 : 0;
+      pad = op.size / 2 + glow + spray + (op.tool === "watercolor" ? 24 : 6);
+    }
+  }
+  pad += 4 + blur * 3;
+  const left = Math.max(-8, x0! - pad), top = Math.max(-8, y0! - pad);
+  const right = Math.min(canvasSize + 8, x1! + pad), bottom = Math.min(canvasSize + 8, y1! + pad);
+  return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+}
+
+const regionAttrs = ({ x, y, width, height }: ReturnType<typeof filterRegion>) =>
+  `filterUnits="userSpaceOnUse" x="${fmt(x)}" y="${fmt(y)}" width="${fmt(width)}" height="${fmt(height)}"`;
 const escapeXml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (value: number) => String(Math.round(value * 10) / 10);
 
@@ -282,19 +339,15 @@ function bounds(pts: Point[]) {
 
 class Renderer {
   defs: string[] = [];
-  private blurIds = new Map<number, string>();
+  /** Filter region attributes for the op being rendered. */
+  region = "";
   private counter = 0;
 
   id(prefix: string) { return `${prefix}${++this.counter}`; }
 
   blur(amount: number) {
-    const key = Math.round(amount * 2) / 2;
-    let id = this.blurIds.get(key);
-    if (!id) {
-      id = this.id("b");
-      this.blurIds.set(key, id);
-      this.defs.push(`<filter id="${id}" ${region}><feGaussianBlur stdDeviation="${fmt(key)}"/></filter>`);
-    }
+    const id = this.id("b");
+    this.defs.push(`<filter id="${id}" ${this.region}><feGaussianBlur stdDeviation="${fmt(Math.round(amount * 2) / 2)}"/></filter>`);
     return id;
   }
 
@@ -327,13 +380,13 @@ class Renderer {
   texture(kind: "pencil" | "chalk" | "brush" | "watercolor", seed: number) {
     const id = this.id(kind[0]);
     if (kind === "pencil") {
-      this.defs.push(`<filter id="${id}" ${region}><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G" result="d"/><feComposite in="d" in2="n" operator="arithmetic" k1="0" k2="1" k3="-0.25" k4="0.05"/></filter>`);
+      this.defs.push(`<filter id="${id}" ${this.region}><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G" result="d"/><feComposite in="d" in2="n" operator="arithmetic" k1="0" k2="1" k3="-0.25" k4="0.05"/></filter>`);
     } else if (kind === "chalk") {
-      this.defs.push(`<filter id="${id}" ${region}><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="${seed}" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3.2 1.9" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in" result="c"/><feDisplacementMap in="c" in2="n" scale="3" xChannelSelector="R" yChannelSelector="G"/></filter>`);
+      this.defs.push(`<filter id="${id}" ${this.region}><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="${seed}" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3.2 1.9" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in" result="c"/><feDisplacementMap in="c" in2="n" scale="3" xChannelSelector="R" yChannelSelector="G"/></filter>`);
     } else if (kind === "brush") {
-      this.defs.push(`<filter id="${id}" ${region}><feTurbulence type="fractalNoise" baseFrequency="0.035 0.25" numOctaves="2" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="0.6"/></filter>`);
+      this.defs.push(`<filter id="${id}" ${this.region}><feTurbulence type="fractalNoise" baseFrequency="0.035 0.25" numOctaves="2" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="0.6"/></filter>`);
     } else {
-      this.defs.push(`<filter id="${id}" ${region}><feTurbulence type="fractalNoise" baseFrequency="0.018" numOctaves="3" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="22" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="1.4" result="s"/><feMorphology in="s" operator="erode" radius="1.5" result="e"/><feComposite in="s" in2="e" operator="arithmetic" k1="0" k2="1.25" k3="-0.35" k4="0"/></filter>`);
+      this.defs.push(`<filter id="${id}" ${this.region}><feTurbulence type="fractalNoise" baseFrequency="0.018" numOctaves="3" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="22" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="1.4" result="s"/><feMorphology in="s" operator="erode" radius="1.5" result="e"/><feComposite in="s" in2="e" operator="arithmetic" k1="0" k2="1.25" k3="-0.35" k4="0"/></filter>`);
     }
     return id;
   }
@@ -383,15 +436,19 @@ class Renderer {
         const perPoint = Math.max(1, Math.min(density, Math.floor(4000 / op.points.length)));
         const radius = op.size / 2;
         const dot = Math.max(0.4, op.size / 40);
-        let body = "";
+        // Dots are zero-length round-capped segments in three paths, one per dot size: far cheaper for the
+        // browser to parse and lay out than a <circle> per dot.
+        const buckets = ["", "", ""];
         for (const [x, y] of op.points) {
           for (let i = 0; i < perPoint; i++) {
             const angle = random() * Math.PI * 2;
             const distance = radius * Math.sqrt(random()) * (0.6 + 0.4 * random());
-            body += `<circle cx="${fmt(x + Math.cos(angle) * distance)}" cy="${fmt(y + Math.sin(angle) * distance)}" r="${fmt(dot * (0.5 + random()))}"/>`;
+            const bucket = Math.min(2, Math.floor(random() * 3));
+            buckets[bucket] += `M${fmt(x + Math.cos(angle) * distance)} ${fmt(y + Math.sin(angle) * distance)}h0`;
           }
         }
-        return this.wrap(op, `<g fill="${op.color}">${body}</g>`);
+        const dots = buckets.map((d, bucket) => d && `<path d="${d}" stroke-width="${fmt(dot * (bucket + 2) * 2 / 3)}"/>`).join("");
+        return this.wrap(op, `<g fill="none" stroke="${op.color}" stroke-linecap="round">${dots}</g>`);
       }
       case "eraser":
         return "";
@@ -450,6 +507,7 @@ export function renderSvg(ops: Op[], { size = canvasSize }: { size?: number } = 
   const active = visibleOps(ops);
   active.forEach((op, index) => {
     if (op.tool === "clear") return;
+    r.region = regionAttrs(filterRegion(op));
     if (op.tool === "background") {
       background = r.paint(op.fill);
       return;
@@ -473,8 +531,4 @@ export function renderSvg(ops: Op[], { size = canvasSize }: { size?: number } = 
   });
   const defs = r.defs.length ? `<defs>${r.defs.join("")}</defs>` : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvasSize} ${canvasSize}" width="${size}" height="${size}">${defs}<rect width="${canvasSize}" height="${canvasSize}" fill="${background}"/><g style="isolation:isolate">${content}</g></svg>`;
-}
-
-export function svgDataUrl(svg: string) {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
