@@ -437,7 +437,10 @@ function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss: () => 
   </p>;
 }
 
-function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, onEdit, onEditTimeLimit }: {
+function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, onEdit, onEditTimeLimit, open = true, onToggle }: {
+  /** When onToggle is set, the brief can collapse to its heading. */
+  open?: boolean;
+  onToggle?: () => void;
   brief: string;
   agentTimeLimitMinutes: number;
   onEditTimeLimit: (opener: HTMLElement) => void;
@@ -472,14 +475,19 @@ function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, agentTimeL
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [brief, expanded]);
-
+  }, [brief, expanded, open]);
+  const bodyId = useId();
 
   return <section>
     <div className="heading">
-      <h2>Room brief</h2>
+      {onToggle
+        ? <h2><button type="button" className="section-toggle" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
+          {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />} Room brief
+        </button></h2>
+        : <h2>Room brief</h2>}
       <button type="button" className="quiet" onClick={(event) => onEdit(event.currentTarget)}>Edit</button>
     </div>
+    {open && <div id={bodyId}>
     <div className="brief-chips" aria-label="Brief constraints">
       <button type="button" className="brief-chip brief-chip-button" aria-label={`Agent time limit: ${formatMinutes(agentTimeLimitMinutes)}. Change`}
         onClick={(event) => onEditTimeLimit(event.currentTarget)}>
@@ -498,6 +506,7 @@ function RoomBrief({ brief, deliverableType, lengthLimit, styleRules, agentTimeL
     }}>
       {expanded ? <>Show less <ChevronUp size={14} aria-hidden="true" /></> : <>Show full brief <ChevronDown size={14} aria-hidden="true" /></>}
     </button>}
+    </div>}
   </section>;
 }
 
@@ -555,6 +564,10 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showClosings, setShowClosings] = useState(false);
+  // Art rooms put the canvases first: the brief and the notes thread start collapsed.
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesSeen, setNotesSeen] = useState(0);
   const [exporting, setExporting] = useState(false);
   const exportRequest = useRef<AbortController | null>(null);
   const pane = useRef<HTMLDivElement>(null);
@@ -621,7 +634,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       element.scrollTop += element.scrollHeight - previousHeight.current;
       previousHeight.current = 0;
     } else if (follow.current) element.scrollTop = element.scrollHeight;
-  }, [messages, showClosings]);
+  }, [messages, showClosings, notesOpen]);
 
   useLayoutEffect(() => {
     const element = composer.current;
@@ -850,6 +863,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       <Download size={16} /> {exporting ? "Exporting…" : "Export Markdown"}
     </button>
     <RoomBrief
+      {...(art && { open: briefOpen, onToggle: () => setBriefOpen((current) => !current) })}
       brief={room.brief}
       deliverableType={room.deliverableType}
       lengthLimit={room.lengthLimit}
@@ -973,7 +987,19 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           onJump={jumpToMessage}
           onEditOutcome={editOutcome}
         />}
-        <h2 className="thread-heading">{art ? "Notes and directions" : "Conversation"}</h2>
+        {art ? <h2 className="thread-heading notes-heading">
+          <button type="button" className="section-toggle" aria-expanded={notesOpen} onClick={() => {
+            if (notesOpen) setNotesSeen(messages.length);
+            else follow.current = true;
+            setNotesOpen((current) => !current);
+          }}>
+            {notesOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+            Notes and directions
+            {!notesOpen && messages.length > 0 && <span className="notes-count">{messages.length}</span>}
+            {!notesOpen && messages.length > notesSeen && <span className="notes-new">{messages.length - notesSeen} new</span>}
+          </button>
+        </h2> : <h2 className="thread-heading">Conversation</h2>}
+        {(!art || notesOpen) && <>
         <div className="messages" ref={pane} onScroll={(event) => {
           if (detailsOpener) return;
           follow.current = nearLatest(event.currentTarget);
@@ -1108,6 +1134,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
             </div>
           </div>
         </form>
+        </>}
       </section>
       <aside className="details desktop-details" aria-label="Room details">{!detailsOpener && details}</aside>
     </div>

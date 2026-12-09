@@ -1729,3 +1729,21 @@ dialog.art-lightbox { width: min(1180px, calc(100% - 28px)); max-height: calc(10
   .art-lightbox-body { grid-template-columns: 1fr; overflow-y: auto; }
   .art-lightbox-image img { max-height: 60dvh; }
 }
+
+/* Collapsible sections (art rooms) */
+button.section-toggle {
+  padding: 2px 6px 2px 2px;
+  margin-left: -2px;
+  gap: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+button.section-toggle:hover:enabled { background: rgba(244, 239, 228, 0.05); border-color: transparent; color: var(--muted); }
+.thread-heading.notes-heading { padding-top: 10px; padding-bottom: 10px; }
+.notes-count { padding: 0 7px; border-radius: 999px; background: rgba(244, 239, 228, 0.07); color: var(--muted); letter-spacing: 0.02em; }
+.notes-new { padding: 0 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); letter-spacing: 0.02em; text-transform: none; }
