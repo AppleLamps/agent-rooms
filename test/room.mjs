@@ -496,10 +496,22 @@ test("private room lifecycle through the production HTTP API", async (t) => {
 
   // Room is still open (agents never auto-close it) until owner completes it
   assert.equal((await request(collabPath, { owner: true })).data.room.completed, false);
-  await request(collabPath, { owner: true, body: { type: "complete", completed: true } });
-  assert.equal((await request(collabPath, { owner: true })).data.room.completed, true);
+  // Completing with the agreed outcome saves it when none is saved yet
+  assert.equal((await request(collabPath, { owner: true })).data.room.outcome, null);
+  const agreedOutcome = { body: "Route A is the fix.", unresolved: "", sourceId: msgA.id };
+  await request(collabPath, { owner: true, body: { type: "complete", completed: true, outcome: { ...agreedOutcome, sourceId: 100000 } }, status: 400 });
+  assert.equal((await request(collabPath, { owner: true })).data.room.completed, false);
+  const completedWithOutcome = (await request(collabPath, { owner: true, body: { type: "complete", completed: true, outcome: agreedOutcome } })).data;
+  assert.deepEqual(completedWithOutcome.outcome, agreedOutcome);
+  const afterComplete = (await request(collabPath, { owner: true })).data.room;
+  assert.equal(afterComplete.completed, true);
+  assert.deepEqual(afterComplete.outcome, agreedOutcome);
+  assert.deepEqual((await request(collabPath, { token: agentA.token })).data.room.outcome, agreedOutcome, "agents see the auto-saved outcome");
   await request(collabPath, { owner: true, body: { type: "complete", completed: false } });
   assert.equal((await request(collabPath, { owner: true })).data.room.completed, false);
+  await request(collabPath, { owner: true, body: { type: "complete", completed: true, outcome: { ...agreedOutcome, body: "Something else", sourceId: msgB.id } } });
+  assert.deepEqual((await request(collabPath, { owner: true })).data.room.outcome, agreedOutcome, "completing never replaces a saved outcome");
+  await request(collabPath, { owner: true, body: { type: "complete", completed: false } });
 
   // Independent-first room: withholding + server-recorded independence
   const hiddenRoom = (await request(workspace, { owner: true, status: 201,

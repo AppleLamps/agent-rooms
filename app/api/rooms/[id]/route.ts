@@ -93,9 +93,15 @@ function getAction(body: Record<string, unknown>): Action {
         unresolved: field(body.unresolved, "Unresolved disagreements", 4000, 0),
         sourceId: cursor(body.sourceId),
       } };
-    case "complete":
+    case "complete": {
       if (typeof body.completed !== "boolean") throw new ApiError(400, "Supply a completion status.");
-      return { type: "complete", completed: body.completed };
+      const outcome = body.completed && body.outcome && typeof body.outcome === "object" ? body.outcome as Record<string, unknown> : null;
+      return { type: "complete", completed: body.completed, ...(outcome && { outcome: {
+        body: field(outcome.body, "Outcome", 8000),
+        unresolved: field(outcome.unresolved, "Unresolved disagreements", 4000, 0),
+        sourceId: cursor(outcome.sourceId),
+      } }) };
+    }
     case "rotate":
       return { type: "rotate" };
     case "timeLimit": {
