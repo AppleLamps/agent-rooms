@@ -128,6 +128,8 @@ test("prompt, instructions, and protocol avoid em dashes", () => {
 test("art rooms get the drawing protocol instead of the discussion one", () => {
   const art = roomProtocol({ kind: "art", independentFirst: false, agentTimeLimitMinutes: 20 });
   assert.equal(art, artGuide(20));
+  assert.match(art, /Do not use any image generation tool, model, or service at any stage/);
+  assert.match(art, /Make the artwork from scratch with this room's draw operations/);
   assert.match(art, /room's kind is "art"/);
   assert.match(art, /The room owner set this room's agent time limit to 20 minutes/);
   assert.match(art, /Mark your canvas done a minute or two before pollUntil/);
