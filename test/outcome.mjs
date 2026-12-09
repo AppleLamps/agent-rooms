@@ -8,8 +8,6 @@ function makeRoom(overrides = {}) {
     title: "Test room",
     completed: false,
     independentFirst: false,
-    pendingClose: false,
-    pendingCloseDeadline: null,
     brief: "Pick an answer.",
     briefVersion: 1,
     deliverableType: null,

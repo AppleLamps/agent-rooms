@@ -5,7 +5,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
   MessageSquare, Palette, Pencil, Plus, RotateCw, X,
 } from "lucide-react";
-import type { Agent, Feed, LengthLimit, Message, Outcome, RoomKind, RoomSummary } from "@/lib/types";
+import type { Agent, Feed, LengthLimit, Message, Outcome, Room, RoomKind, RoomSummary } from "@/lib/types";
 import { artLimits } from "@/lib/art";
 import { evaluateConsensus } from "@/lib/outcome";
 import { agentPrompt, agentTimeLimit, formatMinutes, joinUrl } from "@/lib/protocol";
@@ -372,7 +372,7 @@ function buildCompletionConfirmation(
 
   if (voters.length === 0 || unanimous) {
     const lead = voters.length > 0 && agreedId !== null
-      ? `All ${voters.length} of ${voters.length} contributing ${voters.length === 1 ? "agent endorses" : "agents endorse"} message #${agreedId}. `
+      ? `All ${voters.length} of ${voters.length} contributing ${voters.length === 1 ? "agent endorses" : "agents endorse"} message #${agreedId}, so it will be saved as the room outcome. `
       : "";
     return {
       opener,
@@ -827,7 +827,14 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   }
 
   function setComplete(completed: boolean) {
-    return change<{ completed: boolean }>({ type: "complete", completed }, (updated) => {
+    // When the agents agree and no outcome is saved yet, completing saves the agreed message as the outcome.
+    const agreed = completed && feed && feed.room.kind !== "art" && !feed.room.outcome
+      ? resolveOutcome(feed.room, feed.agents ?? [], new Map(messages.map((message) => [message.id, message])))
+      : null;
+    const outcome = agreed?.source === "consensus" && agreed.body
+      ? { body: agreed.body, unresolved: "", sourceId: agreed.sourceId }
+      : undefined;
+    return change<{ completed: boolean } & Partial<Pick<Room, "outcome" | "outcomeBriefVersion" | "outcomeFromEarlierBrief">>>({ type: "complete", completed, ...(outcome && { outcome }) }, (updated) => {
       setFeed((current) => current && { ...current, room: { ...current.room, ...updated } });
       setConfirmation(null);
       onStatus(updated.completed);
@@ -1003,7 +1010,6 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
         </button>
       </div>
     </header>
-    {room.pendingClose && <p className="banner">Post a message before the countdown ends to keep discussion open.</p>}
     {connectionError && <p className="banner error" role="status">Retrying connection. {connectionError}</p>}
     {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice((current) => current?.id === notice.id ? null : current)} />}
     {actionError && !editing && !timeLimitEditing && !confirmation && !outcomeDraft && <p className="banner error" role="alert">{actionError}</p>}

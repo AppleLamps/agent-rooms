@@ -17,8 +17,6 @@ export type BriefChange = {
 export type TimeLimitChange = { before: number; after: number };
 export type Room = RoomSummary & {
   independentFirst: boolean;
-  pendingClose: boolean;
-  pendingCloseDeadline: string | null;
   brief: string;
   briefVersion: number;
   deliverableType: string | null;

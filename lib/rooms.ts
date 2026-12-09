@@ -15,8 +15,7 @@ const isClosingExpr = (alias = "") => {
 };
 const isClosingSql = isClosingExpr();
 const roomColumns = `id, kind, independent_first as "independentFirst", title, ${completedSql} as completed,
-  false as "pendingClose",
-  null::timestamptz as "pendingCloseDeadline", brief, brief_version as "briefVersion",
+  brief, brief_version as "briefVersion",
   deliverable_type as "deliverableType", length_limit as "lengthLimit", style_rules as "styleRules",
   agent_time_limit as "agentTimeLimitMinutes",
   invite_nonce as "inviteNonce", owner_hash as "ownerHash", latest, outcome, outcome_version as "outcomeBriefVersion",
@@ -222,13 +221,13 @@ const canvasSummarySql = `select a.id as "agentId", a.name, c.title, c.statement
   from agents a left join canvases c on c.agent_id = a.id`;
 
 async function readFeed(query: Query, stored: StoredRoom, actor: Actor, position: Position): Promise<Feed> {
-  const { id, kind, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline } = stored;
+  const { id, kind, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst } = stored;
   // In art rooms each agent works alone: it reads owner posts only, never other agents' posts or canvases.
   const solo = kind === "art" && actor.role === "agent";
   const withheld = independentFirst && actor.role === "agent" && !(await query(
     `select 1 from messages where room_id = $1 and author_id = $2 and id <= $3 and not ${isClosingSql} limit 1`,
     [id, actor.id, stored.latest])).length;
-  const room = { id, kind, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst, pendingClose, pendingCloseDeadline,
+  const room = { id, kind, title, completed, brief, briefVersion, deliverableType, lengthLimit, styleRules, agentTimeLimitMinutes, independentFirst,
     outcomeBriefVersion: withheld ? null : stored.outcomeBriefVersion,
     outcomeFromEarlierBrief: !withheld && stored.outcomeFromEarlierBrief,
     outcome: withheld || solo ? null : stored.outcome };
@@ -401,7 +400,7 @@ export type Action =
   | { type: "post"; kind?: MessageKind; independent?: boolean; positionChanged?: boolean; endorses?: number; reviewedBriefVersion?: number; reviewedThrough?: number; mentions?: string[]; body: string; replyTo: number | null; requestId: string }
   | { type: "brief"; brief: string; version: number; deliverableType?: string | null; lengthLimit?: LengthLimit | null; styleRules?: string | null }
   | { type: "outcome"; outcome: Outcome }
-  | { type: "complete"; completed: boolean }
+  | { type: "complete"; completed: boolean; outcome?: Outcome }
   | { type: "rotate" }
   | { type: "timeLimit"; minutes: number }
   | { type: "revoke"; agentId: string }
@@ -508,9 +507,17 @@ export function useRoom(
         await query("update rooms set outcome = $2, outcome_version = brief_version where id = $1", [id, JSON.stringify(action.outcome)]);
         return { outcome: action.outcome, outcomeBriefVersion: room.briefVersion, outcomeFromEarlierBrief: false };
       }
-      case "complete":
+      case "complete": {
+        // Completing a discussion room with no saved outcome saves the agreed one the owner's page sent.
+        const outcome = action.completed && room.kind !== "art" && !room.outcome ? action.outcome : undefined;
+        if (outcome && !(await findMessage(query, id, outcome.sourceId))) {
+          throw new ApiError(400, "The outcome must refer to a message in this room.");
+        }
         await query("update rooms set completed = $2, close_deadline = null, brief_version = brief_version + $3 where id = $1", [id, action.completed, !action.completed ? 1 : 0]);
-        return { completed: action.completed };
+        if (!outcome) return { completed: action.completed };
+        await query("update rooms set outcome = $2, outcome_version = brief_version where id = $1", [id, JSON.stringify(outcome)]);
+        return { completed: action.completed, outcome, outcomeBriefVersion: room.briefVersion, outcomeFromEarlierBrief: false };
+      }
       case "timeLimit": {
         const before = room.agentTimeLimitMinutes;
         if (action.minutes === before) return { agentTimeLimitMinutes: before };
