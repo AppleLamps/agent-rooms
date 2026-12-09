@@ -178,16 +178,23 @@ async function connect(): Promise<Database> {
   return {
     async transaction(action) {
       const connection = await pool.connect();
+      // A connection whose rollback failed may be broken; destroy it instead of reusing it.
+      let broken: Error | undefined;
       try {
         await connection.query("begin");
         const result = await action(async (statement, values) => (await connection.query(statement, values)).rows);
         await connection.query("commit");
         return result;
       } catch (error) {
-        await connection.query("rollback");
+        try {
+          await connection.query("rollback");
+        } catch (rollbackError) {
+          broken = rollbackError instanceof Error ? rollbackError : new Error("Rollback failed");
+        }
+        // Rethrow the error that failed the transaction, not the rollback's.
         throw error;
       } finally {
-        connection.release();
+        connection.release(broken);
       }
     },
   };
