@@ -1,10 +1,11 @@
 /**
  * Art rooms: the drawing-op format agents send, its validation, and a renderer that turns ops into SVG.
- * The renderer runs on the server (agents download their own canvas) and in the browser (gallery,
- * replay, and export), so it must stay free of Node and DOM dependencies.
+ * The renderer is shared by downloads, gallery previews, and the replay worker.
  */
 
 export const canvasSize = 1024;
+export const previewSizes = { tile: 384, detail: 768 } as const;
+export type PreviewSize = keyof typeof previewSizes;
 export const artLimits = {
   maxAgents: 6,
   opsPerBatch: 300,
@@ -342,6 +343,11 @@ class Renderer {
   /** Filter region attributes for the op being rendered. */
   region = "";
   private counter = 0;
+  textureEnabled = true;
+
+  private sprayBudget: number;
+
+  constructor(sprayBudget: number) { this.sprayBudget = sprayBudget; }
 
   id(prefix: string) { return `${prefix}${++this.counter}`; }
 
@@ -378,6 +384,7 @@ class Renderer {
   }
 
   texture(kind: "pencil" | "chalk" | "brush" | "watercolor", seed: number) {
+    if (!this.textureEnabled) return undefined;
     const id = this.id(kind[0]);
     if (kind === "pencil") {
       this.defs.push(`<filter id="${id}" ${this.region}><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="${seed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G" result="d"/><feComposite in="d" in2="n" operator="arithmetic" k1="0" k2="1" k3="-0.25" k4="0.05"/></filter>`);
@@ -427,23 +434,28 @@ class Renderer {
       case "watercolor": {
         const wash = this.texture("watercolor", index);
         const second = this.texture("watercolor", index + 7919);
-        const body = `<g filter="url(#${wash})" opacity="0.55">${line(op.size)}</g><g filter="url(#${second})" opacity="0.4">${line(op.size * 0.7)}</g>`;
+        const body = wash
+          ? `<g filter="url(#${wash})" opacity="0.55">${line(op.size)}</g><g filter="url(#${second})" opacity="0.4">${line(op.size * 0.7)}</g>`
+          : `<g opacity="0.55">${line(op.size)}</g><g opacity="0.4">${line(op.size * 0.7)}</g>`;
         return this.wrap({ blend: "multiply", ...op }, body, undefined, 0.75);
       }
       case "spray": {
         const random = mulberry32(index * 2654435761 + op.points.length);
         const density = op.density ?? 30;
         const perPoint = Math.max(1, Math.min(density, Math.floor(4000 / op.points.length)));
+        const sampleEvery = Math.max(1, Math.ceil(perPoint * op.points.length / this.sprayBudget));
         const radius = op.size / 2;
-        const dot = Math.max(0.4, op.size / 40);
+        const dot = Math.max(0.4, op.size / 40) * Math.min(2.5, Math.sqrt(sampleEvery));
         // Dots are zero-length round-capped segments in three paths, one per dot size: far cheaper for the
         // browser to parse and lay out than a <circle> per dot.
         const buckets = ["", "", ""];
+        let dotIndex = 0;
         for (const [x, y] of op.points) {
           for (let i = 0; i < perPoint; i++) {
             const angle = random() * Math.PI * 2;
             const distance = radius * Math.sqrt(random()) * (0.6 + 0.4 * random());
             const bucket = Math.min(2, Math.floor(random() * 3));
+            if (dotIndex++ % sampleEvery !== 0) continue;
             buckets[bucket] += `M${fmt(x + Math.cos(angle) * distance)} ${fmt(y + Math.sin(angle) * distance)}h0`;
           }
         }
@@ -499,15 +511,28 @@ export function visibleOps(ops: Op[]) {
 }
 
 /** Render ops to a standalone SVG document. */
-export function renderSvg(ops: Op[], { size = canvasSize }: { size?: number } = {}) {
-  const r = new Renderer();
+export function renderSvg(ops: Op[], { size = canvasSize, preview = false }: { size?: number; preview?: boolean } = {}) {
+  const active = visibleOps(ops);
+  const sprays = preview ? active.filter((op) => op.tool === "spray").length : 0;
+  const r = new Renderer(sprays ? Math.max(4, Math.floor(20_000 / sprays)) : Infinity);
+  // Procedural texture filters are evaluated across their entire region. Preserve them
+  // on small strokes and use the underlying brush geometry when a preview runs out of room.
+  let texturePixels = preview ? 12_000 : Infinity;
+  const pixelScale = (size / canvasSize) ** 2;
   let background = "#ffffff";
   let content = "";
   let erasers = 0;
-  const active = visibleOps(ops);
   active.forEach((op, index) => {
-    if (op.tool === "clear") return;
-    r.region = regionAttrs(filterRegion(op));
+    const textured = op.tool === "pencil" || op.tool === "brush" || op.tool === "chalk" || op.tool === "watercolor";
+    if (textured || ("blur" in op && op.blur) || op.tool === "airbrush") {
+      const region = filterRegion(op);
+      r.region = regionAttrs(region);
+      if (textured) {
+        const cost = region.width * region.height * pixelScale * (op.tool === "watercolor" ? 3 : 1);
+        r.textureEnabled = cost <= texturePixels;
+        if (r.textureEnabled) texturePixels -= cost;
+      }
+    }
     if (op.tool === "background") {
       background = r.paint(op.fill);
       return;
@@ -521,7 +546,9 @@ export function renderSvg(ops: Op[], { size = canvasSize }: { size?: number } = 
       }
       const id = r.id("m");
       const path = `<path d="${smoothPath(op.points)}" fill="none" stroke="#000" stroke-width="${fmt(op.size)}" stroke-linecap="round" stroke-linejoin="round"${op.blur ? ` filter="url(#${r.blur(op.blur)})"` : ""}/>`;
-      r.defs.push(`<mask id="${id}" maskUnits="userSpaceOnUse" x="${-canvasSize}" y="${-canvasSize}" width="${canvasSize * 3}" height="${canvasSize * 3}"><rect x="${-canvasSize}" y="${-canvasSize}" width="${canvasSize * 3}" height="${canvasSize * 3}" fill="#fff"/>${path}</mask>`);
+      const margin = preview ? 0 : -canvasSize;
+      const extent = preview ? canvasSize : canvasSize * 3;
+      r.defs.push(`<mask id="${id}" maskUnits="userSpaceOnUse" x="${margin}" y="${margin}" width="${extent}" height="${extent}"><rect x="${margin}" y="${margin}" width="${extent}" height="${extent}" fill="#fff"/>${path}</mask>`);
       content = `<g mask="url(#${id})">${content}</g>`;
       return;
     }

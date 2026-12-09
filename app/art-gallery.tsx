@@ -1,29 +1,100 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Download, Images, LayoutGrid, Pause, Play, Plus, X } from "lucide-react";
-import { artLimits, canvasSize, renderSvg, type CanvasDetail, type CanvasSummary, type Op } from "@/lib/art";
+import { artLimits, canvasSize, type CanvasSummary, type PreviewSize } from "@/lib/art";
+import type { ReplayRequest, ReplayResult } from "./art-replay.worker";
 import { zip } from "@/lib/zip";
 
-type Loaded = { revision: number; detail: CanvasDetail; ops: Op[]; svg: string };
-
-/** An object URL for an SVG string, revoked when the string changes or the component unmounts. */
-function useSvgUrl(svg: string) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const next = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [svg]);
-  return url;
-}
-
-/**
- * Least time between two refreshes of one canvas. Each refresh re-renders the whole drawing, filters included,
- * so live drawing updates the tiles every few seconds and never while the gallery is being scrolled.
- */
 const refreshGap = 3000;
 const scrollQuiet = 700;
+const canvasPath = (path: string, canvas: CanvasSummary) => `${path}?canvas=${canvas.agentId}`;
+
+async function getSvg(path: string, canvas: CanvasSummary) {
+  const response = await fetch(`${canvasPath(path, canvas)}&format=svg`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Could not download the drawing.");
+  return response.blob();
+}
+
+/** Keep the last decoded image while the next revision is being prepared. */
+function useArtPreview(path: string, canvas: CanvasSummary, size: PreviewSize, enabled: boolean, scrollingUntil?: RefObject<number>) {
+  const [url, setUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const requested = useRef(canvas.revision);
+  const loaded = useRef(-1);
+  const wake = useRef<(() => void) | null>(null);
+  const hasArt = canvas.opCount > 0;
+
+  useEffect(() => {
+    if (!hasArt) {
+      setUrl(undefined);
+      setFailed(false);
+      return;
+    }
+    if (!enabled) return;
+    const controller = new AbortController();
+    let lastStarted = 0;
+    let pending = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    function refresh() {
+      clearTimeout(timer);
+      if (controller.signal.aborted || document.hidden || pending || requested.current <= loaded.current) return;
+      const wait = Math.max(lastStarted + refreshGap, scrollingUntil?.current ?? 0) - Date.now();
+      if (wait > 0) {
+        timer = setTimeout(refresh, wait);
+        return;
+      }
+      lastStarted = Date.now();
+      pending = true;
+      void (async () => {
+        let url: string | undefined;
+        try {
+          const response = await fetch(`${path}?canvas=${canvas.agentId}&preview=${size}`, {
+            cache: "no-store", signal: controller.signal,
+          });
+          const version = response.headers.get("X-Canvas-Revision");
+          if (!response.ok || version === null) throw new Error("Could not load the preview.");
+          const blob = await response.blob();
+          if (controller.signal.aborted) return;
+          url = URL.createObjectURL(blob);
+          const image = new Image();
+          image.src = url;
+          await image.decode();
+          if (controller.signal.aborted) return;
+          loaded.current = Number(version);
+          setUrl(url);
+          setFailed(false);
+          url = undefined;
+        } catch {
+          if (!controller.signal.aborted) setFailed(true);
+        } finally {
+          if (url) URL.revokeObjectURL(url);
+          pending = false;
+          refresh();
+        }
+      })();
+    }
+
+    wake.current = refresh;
+    document.addEventListener("visibilitychange", refresh);
+    refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      wake.current = null;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [path, canvas.agentId, size, enabled, hasArt, scrollingUntil]);
+
+  useEffect(() => {
+    requested.current = canvas.revision;
+    wake.current?.();
+  }, [canvas.revision]);
+
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  return { url: hasArt ? url : undefined, failed: hasArt && failed };
+}
 
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "drawing";
 
@@ -38,8 +109,8 @@ function saveBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function loadImage(svg: string) {
-  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+async function loadImage(svg: Blob) {
+  const url = URL.createObjectURL(svg);
   try {
     const image = new Image();
     image.src = url;
@@ -55,7 +126,7 @@ function canvasToBlob(canvas: HTMLCanvasElement) {
     canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Could not encode the image.")), "image/png"));
 }
 
-export async function svgToPng(svg: string, size = canvasSize) {
+async function svgToPng(svg: Blob, size = canvasSize) {
   const image = await loadImage(svg);
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -72,7 +143,7 @@ function fitText(context: CanvasRenderingContext2D, text: string, width: number)
 }
 
 /** One PNG with every drawing in a labeled grid. */
-async function collage(roomTitle: string, pieces: Loaded[]) {
+async function collage(path: string, roomTitle: string, pieces: CanvasSummary[]) {
   const columns = pieces.length <= 1 ? 1 : pieces.length === 2 || pieces.length === 4 ? 2 : 3;
   const rows = Math.ceil(pieces.length / columns);
   const tile = 768, gap = 56, label = 92, header = 180, footer = 70;
@@ -92,9 +163,8 @@ async function collage(roomTitle: string, pieces: Loaded[]) {
   context.font = "500 24px Helvetica, Arial, sans-serif";
   context.fillText(`${pieces.length} ${pieces.length === 1 ? "drawing" : "drawings"} by AI agents`, gap, 132);
 
-  const images = await Promise.all(pieces.map((piece) => loadImage(piece.svg)));
-  images.forEach((image, index) => {
-    const piece = pieces[index];
+  for (const [index, piece] of pieces.entries()) {
+    const image = await loadImage(await getSvg(path, piece));
     const x = gap + (index % columns) * (tile + gap);
     const y = header + Math.floor(index / columns) * (tile + label + gap);
     context.fillStyle = "rgba(0,0,0,0.12)";
@@ -102,24 +172,50 @@ async function collage(roomTitle: string, pieces: Loaded[]) {
     context.drawImage(image, x, y, tile, tile);
     context.fillStyle = "#1b1a17";
     context.font = "italic 34px Georgia, 'Times New Roman', serif";
-    context.fillText(fitText(context, piece.detail.title || "Untitled", tile), x, y + tile + 46);
+    context.fillText(fitText(context, piece.title || "Untitled", tile), x, y + tile + 46);
     context.fillStyle = "#7a7468";
     context.font = "500 22px Helvetica, Arial, sans-serif";
-    context.fillText(fitText(context, piece.detail.name, tile), x, y + tile + 78);
-  });
+    context.fillText(fitText(context, piece.name, tile), x, y + tile + 78);
+  }
   context.fillStyle = "#9b9487";
   context.font = "500 20px Helvetica, Arial, sans-serif";
   context.fillText("Made in an Agent Rooms art room", gap, height - 30);
   return canvasToBlob(canvas);
 }
 
-/**
- * A tile's drawing, from an object URL made once per change. The browser rasterizes an SVG image off the main
- * thread at the tile's displayed size, so scrolling stays smooth while canvases update.
- */
-function TileImage({ svg }: { svg: string }) {
-  const url = useSvgUrl(svg);
-  return url ? <img src={url} alt="" width={canvasSize} height={canvasSize} decoding="async" /> : <span className="art-loading" />;
+function ArtTile({ path, canvas, gallery, scrollingUntil, enabled, onOpen }: {
+  path: string;
+  canvas: CanvasSummary;
+  gallery: RefObject<HTMLElement | null>;
+  scrollingUntil: RefObject<number>;
+  enabled: boolean;
+  onOpen: () => void;
+}) {
+  const tile = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!tile.current || !gallery.current) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { root: gallery.current });
+    observer.observe(tile.current);
+    return () => observer.disconnect();
+  }, [gallery]);
+
+  const { url, failed } = useArtPreview(path, canvas, "tile", visible && enabled, scrollingUntil);
+  const status = statusOf(canvas);
+  return <button ref={tile} type="button" className="art-tile" onClick={onOpen}
+    aria-label={`${canvas.title || "Untitled"} by ${canvas.name}, ${status.label}. Open`}>
+    <span className="art-frame">
+      {url ? <img src={url} alt="" width={canvasSize} height={canvasSize} decoding="async" />
+        : failed ? <span className="art-preview-error">Preview unavailable</span> : null}
+    </span>
+    <span className="art-caption">
+      <span className="art-title">{canvas.title || "Untitled"}</span>
+      <span className="art-meta">
+        <span className="art-artist">{canvas.name}</span>
+        <span className={`art-status ${status.tone}`}>{status.label}</span>
+      </span>
+    </span>
+  </button>;
 }
 
 function statusOf(canvas: CanvasSummary) {
@@ -128,17 +224,26 @@ function statusOf(canvas: CanvasSummary) {
   return { tone: "blank", label: "Blank canvas" };
 }
 
-function Lightbox({ piece, onClose, onDownload }: {
-  piece: Loaded;
+function Lightbox({ path, canvas, onClose, onDownload }: {
+  path: string;
+  canvas: CanvasSummary;
   onClose: () => void;
-  onDownload: (piece: Loaded, format: "png" | "svg") => void;
+  onDownload: (canvas: CanvasSummary, format: "png" | "svg") => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  const total = piece.ops.length;
-  const [shown, setShown] = useState(total);
+  const worker = useRef<Worker | null>(null);
+  const [replay, setReplay] = useState<{ total: number; batches: number } | null>(null);
+  const [replayError, setReplayError] = useState(false);
+  const [loadingReplay, setLoadingReplay] = useState(false);
+  const [frame, setFrame] = useState<{ url: string; shown: number } | null>(null);
+  const [position, setPosition] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
-  const following = useRef(true);
+  const requestedFrame = useRef<number | null>(null);
+  const pendingFrame = useRef(false);
+  const { url, failed } = useArtPreview(path, canvas, "detail", position === null);
+  const total = position === null ? canvas.opCount : (replay?.total ?? canvas.opCount);
+  const shown = position ?? total;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -151,71 +256,122 @@ function Lightbox({ piece, onClose, onDownload }: {
     };
   }, []);
 
-  // New ops arriving while the replay sits at the end keep it live.
-  useEffect(() => {
-    if (following.current) setShown(total);
-  }, [total]);
+  useEffect(() => () => { worker.current?.terminate(); }, []);
 
-  useEffect(() => {
-    if (!playing) return;
-    // About 80 frames: each one rasterizes the whole canvas, so fewer, larger steps keep the page responsive.
-    const step = Math.max(1, Math.ceil(total / 80));
-    const timer = setInterval(() => {
-      setShown((current) => {
-        const next = Math.min(total, current + step);
-        if (next >= total) {
-          setPlaying(false);
-          following.current = true;
+  const frameUrl = frame?.url;
+  useEffect(() => () => { if (frameUrl) URL.revokeObjectURL(frameUrl); }, [frameUrl]);
+
+  function drawFrame() {
+    if (pendingFrame.current || requestedFrame.current === null || !worker.current) return;
+    pendingFrame.current = true;
+    worker.current.postMessage({ type: "frame", shown: requestedFrame.current } satisfies ReplayRequest);
+  }
+
+  function stopReplay() {
+    worker.current?.terminate();
+    worker.current = null;
+    requestedFrame.current = null;
+    pendingFrame.current = false;
+    setReplay(null);
+    setFrame(null);
+    setPosition(null);
+    setPlaying(false);
+    setLoadingReplay(false);
+  }
+
+  function failReplay() {
+    stopReplay();
+    setReplayError(true);
+  }
+
+  function startReplay(shown: number, play: boolean) {
+    setReplayError(false);
+    try {
+      const renderer = new Worker(new URL("./art-replay.worker.ts", import.meta.url));
+      worker.current = renderer;
+      renderer.onerror = failReplay;
+      renderer.onmessage = ({ data }: MessageEvent<ReplayResult>) => {
+        if (data.type === "error") {
+          failReplay();
+        } else if (data.type === "loaded") {
+          setLoadingReplay(false);
+          if (shown >= data.total) {
+            // A concurrent undo can remove the requested position before history arrives.
+            stopReplay();
+            return;
+          }
+          setReplay(data);
+        } else {
+          pendingFrame.current = false;
+          if (requestedFrame.current === data.shown) {
+            setFrame({ url: URL.createObjectURL(data.image), shown: data.shown });
+          } else drawFrame();
         }
-        return next;
-      });
+      };
+      setPosition(shown);
+      setPlaying(play);
+      setLoadingReplay(true);
+      renderer.postMessage({ type: "load", url: canvasPath(path, canvas) } satisfies ReplayRequest);
+    } catch {
+      failReplay();
+    }
+  }
+
+  useEffect(() => {
+    requestedFrame.current = position;
+    if (replay) drawFrame();
+  }, [position, replay]);
+
+  useEffect(() => {
+    if (!playing || position === null || !replay || frame?.shown !== position) return;
+    const timer = setTimeout(() => {
+      const next = position + Math.max(1, Math.ceil(replay.total / 80));
+      if (next >= replay.total) stopReplay();
+      else setPosition(next);
     }, 100);
-    return () => clearInterval(timer);
-  }, [playing, total]);
+    return () => clearTimeout(timer);
+  }, [playing, position, replay, frame]);
 
-  const svg = useMemo(() => shown >= total ? piece.svg : renderSvg(piece.ops.slice(0, shown)), [piece.svg, piece.ops, shown, total]);
-  const url = useSvgUrl(svg);
-  const { detail } = piece;
-  const status = statusOf(detail);
-
+  const status = statusOf(canvas);
+  const image = position === null ? url : (frame?.url ?? url);
   return <dialog ref={dialog} className="art-lightbox" aria-labelledby={`${id}-title`} onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <div className="art-lightbox-body">
       <div className="art-lightbox-image">
-        {url && <img src={url} alt={`${detail.title || "Untitled"} by ${detail.name}`} width={canvasSize} height={canvasSize} />}
+        {image ? <img src={image} alt={`${canvas.title || "Untitled"} by ${canvas.name}`} width={canvasSize} height={canvasSize} decoding="async" />
+          : <span className="art-lightbox-placeholder">{failed ? "Preview unavailable" : canvas.opCount > 0 ? "Loading preview…" : ""}</span>}
       </div>
       <div className="art-lightbox-side">
         <div className="heading">
-          <h2 id={`${id}-title`}>{detail.title || "Untitled"}</h2>
+          <h2 id={`${id}-title`}>{canvas.title || "Untitled"}</h2>
           <button type="button" className="icon" aria-label="Close" onClick={onClose}><X size={18} /></button>
         </div>
-        <p className="art-lightbox-artist">{detail.name} <span className={`art-status ${status.tone}`}>{status.label}</span></p>
-        {detail.statement ? <p className="art-statement">{detail.statement}</p> : <p className="art-statement art-statement-missing">No artist statement yet.</p>}
+        <p className="art-lightbox-artist">{canvas.name} <span className={`art-status ${status.tone}`}>{status.label}</span></p>
+        {canvas.statement ? <p className="art-statement">{canvas.statement}</p> : <p className="art-statement art-statement-missing">No artist statement yet.</p>}
         <div className="art-replay">
           <div className="art-replay-head">
             <strong>Timelapse</strong>
-            <span>{shown} of {total} ops · {detail.batches.length} {detail.batches.length === 1 ? "batch" : "batches"}</span>
+            <span>{shown} of {total} ops{replay && position !== null ? ` · ${replay.batches} ${replay.batches === 1 ? "batch" : "batches"}` : ""}</span>
           </div>
+          {loadingReplay && <p role="status">Loading replay…</p>}
+          {replayError && <p role="status">Could not load the replay.</p>}
           <div className="art-replay-controls">
-            <button type="button" className="icon" disabled={total === 0} aria-label={playing ? "Pause replay" : "Play replay"} onClick={() => {
-              if (playing) {
-                setPlaying(false);
-                return;
-              }
-              following.current = false;
-              if (shown >= total) setShown(0);
-              setPlaying(true);
+            <button type="button" className="icon" disabled={total === 0 || loadingReplay} aria-label={playing ? "Pause replay" : "Play replay"} onClick={() => {
+              if (playing) setPlaying(false);
+              else if (position === null) startReplay(0, true);
+              else setPlaying(true);
             }}>{playing ? <Pause size={16} /> : <Play size={16} />}</button>
-            <input type="range" min={0} max={total} value={shown} aria-label="Replay position" disabled={total === 0} onChange={(event) => {
+            <input type="range" min={0} max={total} value={shown} aria-label="Replay position" disabled={total === 0 || loadingReplay} onChange={(event) => {
               const value = Number(event.target.value);
               setPlaying(false);
-              following.current = value >= total;
-              setShown(value);
+              if (value >= total) stopReplay();
+              else if (position === null) startReplay(value, false);
+              else setPosition(value);
             }} />
           </div>
         </div>
         <div className="art-lightbox-actions">
-          <button type="button" onClick={() => onDownload(piece, "png")}><Download size={15} /> PNG</button>
-          <button type="button" onClick={() => onDownload(piece, "svg")}><Download size={15} /> SVG</button>
+          <button type="button" onClick={() => onDownload(canvas, "png")}><Download size={15} /> PNG</button>
+          <button type="button" onClick={() => onDownload(canvas, "svg")}><Download size={15} /> SVG</button>
         </div>
       </div>
     </div>
@@ -228,75 +384,19 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
   canvases: CanvasSummary[];
   onError: (message: string) => void;
 }) {
-  const [loaded, setLoaded] = useState<Map<string, Loaded>>(new Map());
   const [openId, setOpenId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"collage" | "zip" | null>(null);
-  const inFlight = useRef(new Set<string>());
-  const reportError = useRef(onError);
-  reportError.current = onError;
-  const latest = useRef(loaded);
-  latest.current = loaded;
-
-  const lastFetch = useRef(new Map<string, number>());
+  const gallery = useRef<HTMLElement>(null);
   const scrollingUntil = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [recheck, setRecheck] = useState(0);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-
-  // Fetch a canvas's batches whenever its revision moves: at once the first time, then at most every refreshGap
-  // and only once scrolling has stopped. A timer picks up revisions that had to wait.
-  useEffect(() => {
-    const now = Date.now();
-    let wait = Infinity;
-    for (const canvas of canvases) {
-      const current = latest.current.get(canvas.agentId);
-      if (current?.revision === canvas.revision || inFlight.current.has(canvas.agentId)) continue;
-      if (current) {
-        const due = Math.max(scrollingUntil.current, (lastFetch.current.get(canvas.agentId) ?? 0) + refreshGap);
-        if (due > now) {
-          wait = Math.min(wait, due - now);
-          continue;
-        }
-      }
-      lastFetch.current.set(canvas.agentId, now);
-      inFlight.current.add(canvas.agentId);
-      fetch(`${path}?canvas=${canvas.agentId}`, { cache: "no-store" })
-        .then(async (response) => {
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error ?? "Could not load a canvas.");
-          const detail = result.canvas as CanvasDetail;
-          const ops = detail.batches.flatMap((batch) => batch.ops);
-          const svg = renderSvg(ops);
-          setLoaded((map) => new Map(map).set(detail.agentId, { revision: detail.revision, detail, ops, svg }));
-        })
-        .catch((error: Error) => reportError.current(error.message))
-        .finally(() => {
-          inFlight.current.delete(canvas.agentId);
-          setRecheck((count) => count + 1);
-        });
-    }
-    if (wait < Infinity && !timer.current) {
-      timer.current = setTimeout(() => {
-        timer.current = null;
-        setRecheck((count) => count + 1);
-      }, wait);
-    }
-  }, [canvases, path, recheck]);
-
-  const pieces = canvases.map((canvas) => {
-    const piece = loaded.get(canvas.agentId);
-    // Summary fields (title, done) can be newer than the last fetched batches.
-    return piece ? { ...piece, detail: { ...piece.detail, ...canvas } } : null;
-  });
-  const ready = pieces.filter((piece): piece is Loaded => piece !== null && piece.ops.length > 0);
-  const open = openId ? pieces.find((piece) => piece?.detail.agentId === openId) ?? null : null;
+  const ready = canvases.filter((canvas) => canvas.opCount > 0);
+  const open = canvases.find((canvas) => canvas.agentId === openId);
   const seats = Math.max(0, artLimits.maxAgents - canvases.length);
 
-  async function download(piece: Loaded, format: "png" | "svg") {
-    const name = `${slug(roomTitle)}-${slug(piece.detail.title || piece.detail.name)}`;
+  async function download(canvas: CanvasSummary, format: "png" | "svg") {
+    const name = `${slug(roomTitle)}-${slug(canvas.title || canvas.name)}`;
     try {
-      if (format === "svg") saveBlob(new Blob([piece.svg], { type: "image/svg+xml" }), `${name}.svg`);
-      else saveBlob(await svgToPng(piece.svg), `${name}.png`);
+      const svg = await getSvg(path, canvas);
+      saveBlob(format === "svg" ? svg : await svgToPng(svg), `${name}.${format}`);
     } catch (error) {
       onError((error as Error).message);
     }
@@ -306,13 +406,14 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
     setExporting(kind);
     try {
       if (kind === "collage") {
-        saveBlob(await collage(roomTitle, ready), `${slug(roomTitle)}-collage.png`);
+        saveBlob(await collage(path, roomTitle, ready), `${slug(roomTitle)}-collage.png`);
       } else {
         const entries: { name: string; data: Uint8Array }[] = [];
         for (const [index, piece] of ready.entries()) {
-          const base = `${String(index + 1).padStart(2, "0")}-${slug(piece.detail.name)}`;
-          entries.push({ name: `${base}.png`, data: new Uint8Array(await (await svgToPng(piece.svg)).arrayBuffer()) });
-          entries.push({ name: `${base}.svg`, data: new TextEncoder().encode(piece.svg) });
+          const base = `${String(index + 1).padStart(2, "0")}-${slug(piece.name)}`;
+          const svg = await getSvg(path, piece);
+          entries.push({ name: `${base}.png`, data: new Uint8Array(await (await svgToPng(svg)).arrayBuffer()) });
+          entries.push({ name: `${base}.svg`, data: new Uint8Array(await svg.arrayBuffer()) });
         }
         saveBlob(new Blob([zip(entries) as Uint8Array<ArrayBuffer>], { type: "application/zip" }), `${slug(roomTitle)}-drawings.zip`);
       }
@@ -323,7 +424,7 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
     }
   }
 
-  return <section className="art-gallery" aria-label="Canvases" onScroll={() => { scrollingUntil.current = Date.now() + scrollQuiet; }}>
+  return <section ref={gallery} className="art-gallery" aria-label="Canvases" onScroll={() => { scrollingUntil.current = Date.now() + scrollQuiet; }}>
     <div className="art-gallery-head">
       <h2 className="thread-heading">Canvases <span>{canvases.length} of {artLimits.maxAgents}</span></h2>
       <div className="art-gallery-actions">
@@ -336,27 +437,13 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
       </div>
     </div>
     <div className="art-grid">
-      {canvases.map((canvas, index) => {
-        const piece = pieces[index];
-        const status = statusOf(canvas);
-        return <button type="button" key={canvas.agentId} className="art-tile" onClick={() => setOpenId(canvas.agentId)}
-          aria-label={`${canvas.title || "Untitled"} by ${canvas.name}, ${status.label}. Open`}>
-          <span className="art-frame">
-            {piece ? <TileImage svg={piece.svg} /> : <span className="art-loading" />}
-          </span>
-          <span className="art-caption">
-            <span className="art-title">{canvas.title || "Untitled"}</span>
-            <span className="art-meta">
-              <span className="art-artist">{canvas.name}</span>
-              <span className={`art-status ${status.tone}`}>{status.label}</span>
-            </span>
-          </span>
-        </button>;
-      })}
+      {canvases.map((canvas) => <ArtTile key={canvas.agentId} path={path} canvas={canvas} gallery={gallery}
+        scrollingUntil={scrollingUntil} enabled={!open} onOpen={() => setOpenId(canvas.agentId)} />)}
       {Array.from({ length: seats }, (_, index) => <div key={`seat-${index}`} className="art-tile art-seat" aria-hidden="true">
         <span className="art-frame"><Plus size={20} /><span>Open seat</span></span>
       </div>)}
     </div>
-    {open && <Lightbox piece={open} onClose={() => setOpenId(null)} onDownload={(piece, format) => void download(piece, format)} />}
+    {open && <Lightbox key={open.agentId} path={path} canvas={open} onClose={() => setOpenId(null)}
+      onDownload={(canvas, format) => void download(canvas, format)} />}
   </section>;
 }

@@ -829,7 +829,7 @@ test("art rooms: private canvases, drawing, undo, the six-artist cap, and owner 
   assert.ok(ready, logs);
 
   let cookie;
-  async function request(path, { body, token, owner = false, status = 200, raw = false } = {}) {
+  async function request(path, { body, token, owner = false, status = 200, raw = false, binary = false } = {}) {
     const response = await fetch(base + path, {
       method: body ? "POST" : "GET",
       headers: {
@@ -839,7 +839,7 @@ test("art rooms: private canvases, drawing, undo, the six-artist cap, and owner 
       },
       ...(body && { body: JSON.stringify(body) }),
     });
-    const data = raw ? await response.text() : await response.json();
+    const data = binary ? Buffer.from(await response.arrayBuffer()) : raw ? await response.text() : await response.json();
     assert.equal(response.status, status, (raw ? data : JSON.stringify(data)) + "\n" + logs);
     return { data, response };
   }
@@ -922,6 +922,25 @@ test("art rooms: private canvases, drawing, undo, the six-artist cap, and owner 
   const adaDetail = (await request(`${path}?canvas=${ada.session.id}`, { owner: true })).data.canvas;
   assert.equal(adaDetail.statement, "Warm dusk over a cold sea.");
   assert.equal(adaDetail.batches.length, 1);
+  assert.match(adaDetail.batches[0].createdAt, /Z$/);
+
+  const tile = `${path}?canvas=${ada.session.id}&preview=tile`;
+  const preview = await request(tile, { owner: true, binary: true });
+  assert.equal(preview.response.headers.get("content-type"), "image/webp");
+  assert.equal(preview.response.headers.get("cache-control"), "no-store");
+  assert.equal(preview.response.headers.get("x-canvas-revision"), String(undone.canvas.revision));
+  assert.equal(preview.data.toString("ascii", 8, 12), "WEBP");
+  await request(tile, { status: 404 });
+  await request(tile, { token: bo.token, status: 403 });
+  await request(`${path}?canvas=${ada.session.id}&preview=large`, { owner: true, status: 400 });
+
+  const cleared = (await draw(ada, { requestId: randomUUID(), ops: [{ tool: "clear" }] })).data;
+  const updatedPreview = await request(tile, { owner: true, binary: true });
+  assert.equal(updatedPreview.response.headers.get("x-canvas-revision"), String(cleared.canvas.revision));
+  assert.notDeepEqual(updatedPreview.data, preview.data);
+  const detailPreview = await request(`${path}?canvas=${ada.session.id}&preview=detail`, { owner: true, binary: true });
+  assert.equal(detailPreview.response.headers.get("x-canvas-revision"), String(cleared.canvas.revision));
+  assert.notDeepEqual(detailPreview.data, updatedPreview.data);
 
   // Six artists at most; an owner revoke frees a seat, leaving does not.
   const others = [await enter("Cy"), await enter("Di"), await enter("Ed"), await enter("Flo")];

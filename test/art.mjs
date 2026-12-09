@@ -75,3 +75,18 @@ test("the renderer draws every tool and honors clear and eraser", () => {
   assert.doesNotMatch(renderSvg(cleared), /#ff0000/);
   assert.match(renderSvg([]), /fill="#ffffff"/);
 });
+
+test("previews bound expensive texture and spray while preserving the export", () => {
+  const broadWash = { tool: "watercolor", color: "#123456", size: 80, points: [[0, 0], [512, 500], [1024, 1000]] };
+  const narrowPencil = { tool: "pencil", color: "#456789", size: 3, points: [[10, 10], [30, 30]] };
+  const spray = { tool: "spray", color: "#345678", size: 40, points: Array.from({ length: 140 }, (_, index) => [index, 150]) };
+  const ops = parseOps([broadWash, narrowPencil, ...Array.from({ length: 10 }, () => spray)]);
+  const full = renderSvg(ops);
+  const preview = renderSvg(ops, { size: 384, preview: true });
+  assert.match(preview, /width="384" height="384"/);
+  assert.equal((full.match(/feTurbulence/g) ?? []).length, 3);
+  assert.equal((preview.match(/feTurbulence/g) ?? []).length, 1);
+  assert.match(preview, /stroke="#123456"/, "the wash shape still appears in the preview");
+  assert.ok(preview.length < full.length * 0.65);
+  assert.equal(renderSvg(ops), full);
+});

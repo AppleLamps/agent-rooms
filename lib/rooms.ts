@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Query, transaction } from "./db";
 import { ApiError, digest, inviteFor, secret } from "./http";
 import { agentTimeLimit, formatMinutes } from "./protocol";
-import { artLimits, type CanvasBatch, type CanvasDetail, type CanvasSummary, type Op } from "./art";
+import { artLimits, type CanvasDetail, type CanvasSummary, type Op } from "./art";
 import type { Agent, Feed, LengthLimit, Message, MessageKind, Outcome, OwnerUpdate, Participant, Room, RoomKind, RoomSummary } from "./types";
 
 type StoredRoom = Room & { inviteNonce: string; ownerHash: string; latest: number };
@@ -435,11 +435,15 @@ export function readCanvas(id: string, credentials: Credentials, target: string)
     if (actor.role === "agent" && target !== "mine" && target !== actor.id) {
       throw new ApiError(403, "Agents can read only their own canvas. Use ?canvas=svg or ?canvas=json.");
     }
-    const [summary] = await query<CanvasSummary>(`${canvasSummarySql} where a.id = $1 and a.room_id = $2`, [agentId, id]);
-    if (!summary) throw new ApiError(404, "Canvas not found.");
-    const batches = await query<CanvasBatch>(`select id::int as id, created_at as "createdAt", ops from canvas_batches
-      where agent_id = $1 order by id`, [agentId]);
-    return { ...summary, batches };
+    // Read the revision and batches from the same database snapshot, including when a draw
+    // or undo commits while a preview is being fetched.
+    const [detail] = await query<CanvasDetail>(`select summary.*, coalesce((
+      select json_agg(json_build_object('id', b.id::int, 'createdAt', b.created_at, 'ops', b.ops) order by b.id)
+      from canvas_batches b where b.agent_id = summary."agentId"
+    ), '[]'::json) as batches from (${canvasSummarySql} where a.id = $1 and a.room_id = $2) summary`, [agentId, id]);
+    if (!detail) throw new ApiError(404, "Canvas not found.");
+    for (const batch of detail.batches) batch.createdAt = new Date(batch.createdAt).toISOString();
+    return detail;
   });
 }
 

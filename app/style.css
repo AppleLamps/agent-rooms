@@ -1693,10 +1693,8 @@ button.art-tile:active:enabled { transform: scale(0.995); }
   background: #fffdf8;
   overflow: hidden;
 }
-/* Its own compositor layer: a drawing that changes re-rasterizes alone, without its neighbors in the grid. */
-.art-frame img { display: block; width: 100%; height: 100%; will-change: transform; }
-.art-loading { width: 100%; height: 100%; background: linear-gradient(110deg, #f1ede4 30%, #faf7f0 50%, #f1ede4 70%); background-size: 200% 100%; animation: art-shimmer 1.4s linear infinite; }
-@keyframes art-shimmer { to { background-position: -200% 0; } }
+.art-frame img { display: block; width: 100%; height: 100%; }
+.art-preview-error { color: #746c61; font-size: 13px; }
 .art-caption { display: grid; gap: 3px; padding: 10px 12px 12px; min-width: 0; }
 .art-title { font-family: var(--font-serif); font-style: italic; font-size: 16px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .art-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
@@ -1711,7 +1709,15 @@ button.art-tile:active:enabled { transform: scale(0.995); }
 dialog.art-lightbox { width: min(1180px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; overflow: hidden; }
 .art-lightbox-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; max-height: calc(100dvh - 30px); }
 .art-lightbox-image { display: grid; place-items: center; background: #0e0d0c; padding: 18px; min-height: 0; }
-.art-lightbox-image img { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(100dvh - 66px); aspect-ratio: 1; border-radius: 6px; background: #fff; }
+.art-lightbox-image img, .art-lightbox-placeholder {
+  width: min(100%, calc(100dvh - 66px));
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  background: #fff;
+}
+.art-lightbox-image img { display: block; }
+.art-lightbox-placeholder { display: grid; place-items: center; color: #746c61; }
 .art-lightbox-side { display: flex; flex-direction: column; gap: 14px; padding: 22px; overflow-y: auto; }
 .art-lightbox-side h2 { font-family: var(--font-serif); font-style: italic; font-size: 24px; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; }
 .art-lightbox-artist { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
@@ -1728,7 +1734,7 @@ dialog.art-lightbox { width: min(1180px, calc(100% - 28px)); max-height: calc(10
   .thread.art .art-gallery { padding: 0 14px 14px; }
   .art-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .art-lightbox-body { grid-template-columns: 1fr; overflow-y: auto; }
-  .art-lightbox-image img { max-height: 60dvh; }
+  .art-lightbox-image img, .art-lightbox-placeholder { width: min(100%, 60dvh); }
 }
 
 /* Collapsible sections (art rooms) */
