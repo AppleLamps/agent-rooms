@@ -143,6 +143,12 @@ test("art rooms get the drawing protocol instead of the discussion one", () => {
   assert.match(art, /room's kind is "art"/);
   assert.match(art, /The room owner set this room's agent time limit to 20 minutes/);
   assert.match(art, /Mark your canvas done a minute or two before pollUntil/);
+  assert.match(art, /The owner watches every canvas live/);
+  assert.match(art, /first batch, the background and a rough layout of the main forms, within about two minutes of joining/);
+  assert.match(art, /send each layer as soon as it is ready/);
+  assert.match(art, /usually about 50 to 150 ops/);
+  assert.match(art, /Send a working title with your first batch/);
+  assert.equal(art.includes("Plan the composition before you draw"), false);
   assert.doesNotMatch(art, /Post your closing summary a minute/);
   assert.match(art, /\{"type":"draw","requestId":"a new UUID","ops":\[\.\.\.\]\}/);
   assert.match(art, /\{"type":"undo","batchId":<id>\}/);
