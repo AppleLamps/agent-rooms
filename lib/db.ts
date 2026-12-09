@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { PGlite } from "@electric-sql/pglite";
 import { describeError } from "./log";
@@ -151,6 +152,31 @@ export function strictSslConnectionString(connectionString: string): string {
   return url.toString();
 }
 
+// The setup runs only when this exact schema has not run yet, so a cold start costs one small
+// read instead of the whole migration under a lock. Any edit to the schema changes the version
+// and runs the setup once on the next cold start. Concurrent cold starts that both see an old
+// version wait on the lock and run the same idempotent setup in turn.
+const schemaVersion = createHash("sha256").update(schema).digest("hex").slice(0, 16);
+const setupSql = `select pg_advisory_xact_lock(481973124);${schema}
+  create table if not exists schema_versions (
+    id integer primary key,
+    version text not null,
+    applied_at timestamptz not null default now()
+  );
+  insert into schema_versions (id, version) values (1, '${schemaVersion}')
+    on conflict (id) do update set version = excluded.version, applied_at = now();`;
+
+async function schemaIsCurrent(pool: Pool) {
+  try {
+    const { rows } = await pool.query<{ version: string }>("select version from schema_versions where id = 1");
+    return rows[0]?.version === schemaVersion;
+  } catch (error) {
+    // 42P01: the table does not exist yet, so this database predates versioned setup.
+    if ((error as { code?: unknown }).code === "42P01") return false;
+    throw error;
+  }
+}
+
 async function connect(): Promise<Database> {
   if (!process.env.DATABASE_URL) {
     if (process.env.VERCEL) throw new Error("Set DATABASE_URL for Vercel.");
@@ -170,7 +196,7 @@ async function connect(): Promise<Database> {
   });
   pool.on("error", (error) => console.error("Idle Postgres connection failed", describeError(error)));
   try {
-    await pool.query("select pg_advisory_xact_lock(481973124);" + schema);
+    if (!await schemaIsCurrent(pool)) await pool.query(setupSql);
   } catch (error) {
     await pool.end();
     throw error;
