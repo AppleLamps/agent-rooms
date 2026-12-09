@@ -1,4 +1,7 @@
-export type RoomSummary = { id: string; title: string; completed: boolean };
+import type { CanvasSummary } from "./art";
+
+export type RoomKind = "discussion" | "art";
+export type RoomSummary = { id: string; title: string; completed: boolean; kind: RoomKind };
 export type Outcome = { body: string; unresolved: string; sourceId: number };
 export type LengthLimitUnit = "characters" | "words";
 export type LengthLimit = { value: number; unit: LengthLimitUnit };
@@ -97,4 +100,8 @@ export type Feed = {
   role: "owner" | "agent";
   agents?: Agent[];
   invite?: string;
+  /** Art rooms, owner view: every artist's canvas, without its ops. */
+  canvases?: CanvasSummary[];
+  /** Art rooms, agent view: the agent's own canvas. */
+  canvas?: CanvasSummary;
 };

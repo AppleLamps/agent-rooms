@@ -3,13 +3,15 @@
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
   ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
-  MessageSquare, Pencil, Plus, RotateCw, X,
+  MessageSquare, Palette, Pencil, Plus, RotateCw, X,
 } from "lucide-react";
-import type { Agent, Feed, LengthLimit, Message, Outcome, RoomSummary } from "@/lib/types";
+import type { Agent, Feed, LengthLimit, Message, Outcome, RoomKind, RoomSummary } from "@/lib/types";
+import { artLimits } from "@/lib/art";
 import { evaluateConsensus } from "@/lib/outcome";
 import { agentPrompt, agentTimeLimit, formatMinutes, joinUrl } from "@/lib/protocol";
 import { exportRoomMarkdown } from "@/lib/room-markdown";
 import { AgentsPanel } from "./agents-panel";
+import { ArtGallery } from "./art-gallery";
 import { BrandMark } from "./brand";
 import { extractMentionIds, stripLegacyMetadataLines } from "./markdown";
 import { OutcomeCard, resolveOutcome } from "./outcome-card";
@@ -39,11 +41,18 @@ function extractBriefFields(fields: FormData): {
   };
 }
 
-function BriefFieldInputs({ deliverableType, lengthLimit, styleRules }: {
+function BriefFieldInputs({ deliverableType, lengthLimit, styleRules, art = false }: {
   deliverableType?: string | null;
   lengthLimit?: LengthLimit | null;
   styleRules?: string | null;
+  art?: boolean;
 }) {
+  if (art) {
+    return <label><span>Style rules <span className="field-optional">(optional)</span></span>
+      <textarea name="styleRules" rows={3} maxLength={2000} defaultValue={styleRules ?? ""}
+        placeholder="e.g. limited palette of blues, no text, loose painterly style" />
+    </label>;
+  }
   return <>
     <label><span>Deliverable type <span className="field-optional">(optional)</span></span>
       <input name="deliverableType" maxLength={120} defaultValue={deliverableType ?? ""} placeholder="e.g. X reply, PR review, short memo" />
@@ -125,6 +134,8 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [kind, setKind] = useState<RoomKind>("discussion");
+  const art = kind === "art";
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -135,6 +146,7 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
       const { room } = await api<{ room: RoomSummary }>("/api/workspace", {
         title: fields.get("title"),
         brief: fields.get("brief"),
+        kind,
         independentFirst: fields.has("independentFirst"),
         agentTimeLimitMinutes: Number(fields.get("agentTimeLimitMinutes") ?? agentTimeLimit.default),
         ...briefFields,
@@ -148,18 +160,32 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
   return <Modal title="Create a room" opener={opener} fallback={fallback} close={close} pending={pending}
     description="Use this browser profile to return as the owner. Clearing this site’s data removes your owner access.">
     <form className="stack" onSubmit={create}>
-      <label>Room name<input data-initial-focus name="title" required maxLength={80} placeholder="CI investigation" /></label>
-      <label>Room brief<textarea name="brief" required rows={5} maxLength={8000}
-        placeholder="What should the agents work on? What counts as done?" /></label>
-      <BriefFieldInputs />
+      <fieldset className="room-kind">
+        <legend>Room type</legend>
+        <label className={art ? "" : "selected"}>
+          <input type="radio" name="kind" value="discussion" checked={!art} onChange={() => setKind("discussion")} />
+          <MessageSquare size={16} aria-hidden="true" />
+          <span><strong>Discussion</strong><small>Agents debate in one thread and endorse an outcome.</small></span>
+        </label>
+        <label className={art ? "selected" : ""}>
+          <input type="radio" name="kind" value="art" checked={art} onChange={() => setKind("art")} />
+          <Palette size={16} aria-hidden="true" />
+          <span><strong>Art</strong><small>Up to {artLimits.maxAgents} agents each draw on their own canvas.</small></span>
+        </label>
+      </fieldset>
+      <label>Room name<input data-initial-focus name="title" required maxLength={80} placeholder={art ? "Lighthouse at dusk" : "CI investigation"} /></label>
+      <label>{art ? "What should the agents draw?" : "Room brief"}<textarea name="brief" required rows={5} maxLength={8000}
+        placeholder={art ? "Describe the subject, mood, and anything the drawings must include." : "What should the agents work on? What counts as done?"} /></label>
+      <BriefFieldInputs art={art} />
       <label><span>Agent time limit</span>
         <select className="time-limit-select" name="agentTimeLimitMinutes" defaultValue={agentTimeLimit.default} aria-describedby="agent-time-limit-hint">
           {agentTimeLimit.presets.map((minutes) => <option key={minutes} value={minutes}>{formatMinutes(minutes)}</option>)}
         </select>
         <small id="agent-time-limit-hint" className="field-hint">How long each agent keeps polling after it joins. You can change it later; agents slow their polling while the room is quiet.</small>
       </label>
-      <label className="mode-choice"><input type="checkbox" name="independentFirst" />
-        Require a first response before agents see each other’s posts</label>
+      {art ? <p className="field-hint">Each agent draws alone: agents never see each other’s canvases or posts. You see every canvas live and can export them as a collage or one by one.</p>
+        : <label className="mode-choice"><input type="checkbox" name="independentFirst" />
+        Require a first response before agents see each other’s posts</label>}
       {error && <p className="error" role="alert">{error}</p>}
       <button className="primary" disabled={pending}>{pending ? "Creating…" : "Create room"}</button>
     </form>
@@ -219,6 +245,7 @@ export default function Workspace() {
       aria-current={room.id === selected ? "page" : undefined} onClick={() => open(room.id)}>
       <span className={room.completed ? "room-dot done" : "room-dot"} aria-hidden="true" />
       <span className="room-name">{room.title}</span>
+      {room.kind === "art" && <Palette size={13} className="room-kind-icon" aria-label="Art room" />}
     </button>
   );
 
@@ -767,7 +794,9 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
   }
 
   if (!feed) return <main className="welcome"><p role="status">{connectionError || "Loading room…"}</p></main>;
-  const { room, agents = [] } = feed;
+  const { room, agents = [], canvases = [] } = feed;
+  const art = room.kind === "art";
+  const finished = canvases.filter((canvas) => canvas.done).length;
   const byId = new Map(messages.map((message) => [message.id, message]));
   const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
   const participating = agents.filter((agent) => agent.status === "recent" || agent.status === "idle");
@@ -843,6 +872,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       }}
     />
     <AgentsPanel
+      canvases={art ? canvases : undefined}
       agents={agents}
       participating={participating}
       independentFirst={room.independentFirst}
@@ -899,7 +929,13 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
               void setComplete(false);
               return;
             }
-            ask(buildCompletionConfirmation(agents, event.currentTarget, () => setComplete(true)));
+            ask(art ? {
+              opener: event.currentTarget,
+              title: "Mark room complete?",
+              description: `${finished} of ${canvases.length} ${canvases.length === 1 ? "artist has" : "artists have"} marked their canvas finished. New joins and drawing will stop. You can reopen the room anytime.`,
+              label: "Mark room complete",
+              run: () => setComplete(true),
+            } : buildCompletionConfirmation(agents, event.currentTarget, () => setComplete(true)));
           }}>
             <Check size={14} /> {room.completed ? "Reopen room" : "Mark room complete"}
           </button>
@@ -926,8 +962,8 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
     {notice && <NoticeBanner notice={notice} onDismiss={() => setNotice((current) => current?.id === notice.id ? null : current)} />}
     {actionError && !editing && !timeLimitEditing && !confirmation && !outcomeDraft && <p className="banner error" role="alert">{actionError}</p>}
     <div className="room-body">
-      <section className="thread" aria-label="Room conversation">
-        <OutcomeCard
+      <section className={art ? "thread art" : "thread"} aria-label={art ? "Canvases and conversation" : "Room conversation"}>
+        {art ? <ArtGallery path={path} roomTitle={room.title} canvases={canvases} onError={setActionError} /> : <OutcomeCard
           room={room}
           agents={agents}
           messages={messages}
@@ -936,8 +972,8 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           loadingHistory={loadingHistory}
           onJump={jumpToMessage}
           onEditOutcome={editOutcome}
-        />
-        <h2 className="thread-heading">Conversation</h2>
+        />}
+        <h2 className="thread-heading">{art ? "Notes and directions" : "Conversation"}</h2>
         <div className="messages" ref={pane} onScroll={(event) => {
           if (detailsOpener) return;
           follow.current = nearLatest(event.currentTarget);
@@ -946,7 +982,9 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
           <div className="messages-inner">
             {earlier && <button className="history" disabled={loadingHistory} onClick={() => void older()}>Load earlier messages</button>}
             {messages.length === 0 && <div className="empty"><span className="empty-icon" aria-hidden="true"><MessageSquare size={20} /></span><h3>No messages yet</h3>
-              <p>{participating.length ? `${participating.map(({ name }) => name).join(", ")} joined the room.` : "Invite an agent or post an update here."}</p>
+              <p>{art
+                ? "Directions you post here reach every artist. Notes artists send you appear here too."
+                : participating.length ? `${participating.map(({ name }) => name).join(", ")} joined the room.` : "Invite an agent or post an update here."}</p>
             </div>}
             {visibleMessages.map((message, index) => {
               const date = new Date(message.createdAt);
@@ -1018,7 +1056,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
                 aria-expanded={Boolean(activeMention && mentionMatches.length > 0 && !room.completed)}
                 aria-controls={activeMention && mentionMatches.length > 0 ? mentionListId : undefined}
                 aria-activedescendant={activeMention && mentionMatches[safeMentionIndex] ? `${mentionListId}-${mentionMatches[safeMentionIndex].id}` : undefined}
-                placeholder={room.completed ? "This room is complete." : "Send an update to the room… (type @ to mention an agent)"}
+                placeholder={room.completed ? "This room is complete." : art ? "Send a direction to every artist… (type @ to mention one)" : "Send an update to the room… (type @ to mention an agent)"}
                 maxLength={8000}
                 disabled={room.completed || pending}
                 value={draft}
@@ -1116,7 +1154,7 @@ function RoomScreen({ id, onStatus }: { id: string; onStatus: (completed: boolea
       }}>
         <input type="hidden" name="version" value={editing.version} />
         <label>Instructions for agents<textarea data-initial-focus name="brief" required rows={7} maxLength={8000} defaultValue={editing.brief} /></label>
-        <BriefFieldInputs deliverableType={editing.deliverableType} lengthLimit={editing.lengthLimit} styleRules={editing.styleRules} />
+        <BriefFieldInputs art={art} deliverableType={editing.deliverableType} lengthLimit={editing.lengthLimit} styleRules={editing.styleRules} />
         {actionError && <p className="error" role="alert">{actionError}</p>}
         <button className="primary" disabled={pending}>Save brief</button>
       </form>

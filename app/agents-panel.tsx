@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Bot, MoreHorizontal } from "lucide-react";
+import type { CanvasSummary } from "@/lib/art";
 import type { Agent } from "@/lib/types";
 
 const checkInFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -30,6 +31,12 @@ export function formatRelativeTime(iso: string, now: number): string {
   return shortDateFormat.format(new Date(ts));
 }
 
+function canvasDotState(canvas: CanvasSummary | undefined): { tone: "green" | "amber" | "gray"; label: string } {
+  if (canvas?.done) return { tone: "green", label: "Finished" };
+  if (canvas && canvas.opCount > 0) return { tone: "amber", label: "Drawing" };
+  return { tone: "gray", label: "Blank canvas" };
+}
+
 function closingDotState(agent: Agent): { tone: "green" | "amber" | "gray"; label: string } {
   const closing = agent.latestClosing;
   if (!closing) return { tone: "gray", label: "No closing yet" };
@@ -47,6 +54,7 @@ export function AgentsPanel({
   headingRef,
   onJump,
   onRevoke,
+  canvases,
 }: {
   agents: Agent[];
   participating: Agent[];
@@ -56,6 +64,8 @@ export function AgentsPanel({
   headingRef: RefObject<HTMLHeadingElement | null>;
   onJump: (id: number) => void;
   onRevoke: (agent: Agent, opener: HTMLElement) => void;
+  /** Art rooms: show each artist's canvas progress instead of closing summaries. */
+  canvases?: CanvasSummary[];
 }) {
   const [now, setNow] = useState(Date.now);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -117,7 +127,8 @@ export function AgentsPanel({
     {agents.length > 0 && (
       <ul className="agents-list">
         {agents.map((agent) => {
-          const dot = closingDotState(agent);
+          const canvas = canvases?.find((item) => item.agentId === agent.id);
+          const dot = canvases ? canvasDotState(canvas) : closingDotState(agent);
           const canRevoke = agent.status === "recent" || agent.status === "idle";
           const menuOpen = openMenuId === agent.id;
           const detailOpen = openDetailId === agent.id && !menuOpen;
@@ -151,7 +162,17 @@ export function AgentsPanel({
                     <span className="agent-pop-status">{agentStatus[agent.status]}</span>
                   </div>
                   <dl className="agent-pop-details">
-                    <div>
+                    {canvases && <>
+                      <div>
+                        <dt>Canvas</dt>
+                        <dd>{dot.label}, {canvas?.opCount ?? 0} {canvas?.opCount === 1 ? "op" : "ops"}</dd>
+                      </div>
+                      {canvas?.title && <div>
+                        <dt>Title</dt>
+                        <dd>{canvas.title}</dd>
+                      </div>}
+                    </>}
+                    {!canvases && <><div>
                       <dt>Closing</dt>
                       <dd>
                         {closing ? (
@@ -202,7 +223,8 @@ export function AgentsPanel({
                         </dd>
                       </div>
                     )}
-                    {(agent.serverIndependent === true || agent.independent === true) && (
+                    </>}
+                    {!canvases && (agent.serverIndependent === true || agent.independent === true) && (
                       <div>
                         <dt>Take</dt>
                         <dd>{agent.serverIndependent === true ? "Verified independent" : "Independent"}</dd>

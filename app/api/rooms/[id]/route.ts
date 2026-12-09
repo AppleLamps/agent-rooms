@@ -1,7 +1,8 @@
-import type { NextRequest } from "next/server";
+import { type NextRequest, NextResponse } from "next/server";
 import { ApiError, browserWrite, cursor, field, input, json, optionalBoolean, optionalField, optionalLengthLimit, optionalTimeLimit, ownerToken, positiveInt, respond, uuid, validSecret } from "@/lib/http";
 import { agentTimeLimit } from "@/lib/protocol";
-import { type Action, useRoom } from "@/lib/rooms";
+import { ArtError, parseOps, renderSvg } from "@/lib/art";
+import { type Action, readCanvas, useRoom } from "@/lib/rooms";
 import type { MessageKind } from "@/lib/types";
 
 type Route = { params: Promise<{ id: string }> };
@@ -107,6 +108,26 @@ function getAction(body: Record<string, unknown>): Action {
       return { type: "revoke", agentId: body.agentId };
     case "leave":
       return { type: "leave" };
+    case "draw": {
+      if (!uuid(body.requestId)) throw new ApiError(400, "Supply a UUID requestId.");
+      let ops;
+      try {
+        ops = parseOps(body.ops);
+      } catch (error) {
+        if (error instanceof ArtError) throw new ApiError(400, error.message);
+        throw error;
+      }
+      return {
+        type: "draw",
+        requestId: body.requestId,
+        ops,
+        title: optionalField(body.title, "title", 80),
+        statement: optionalField(body.statement, "statement", 1000),
+        done: optionalBoolean(body.done, "done"),
+      };
+    }
+    case "undo":
+      return { type: "undo", batchId: positiveInt(body.batchId, "batchId") };
     default:
       throw new ApiError(400, "Unknown room action.");
   }
@@ -116,6 +137,20 @@ export async function GET(request: NextRequest, context: Route) {
   return respond(async () => {
     const { id } = await context.params;
     if (!uuid(id)) throw new ApiError(404, "Room not found.");
+    const canvas = request.nextUrl.searchParams.get("canvas");
+    if (canvas !== null) {
+      // Agents read their own canvas (svg or json); the owner reads any artist's canvas by agent ID.
+      const format = canvas === "svg" || request.nextUrl.searchParams.get("format") === "svg" ? "svg" : "json";
+      const target = canvas === "svg" || canvas === "json" ? "mine" : canvas;
+      if (target !== "mine" && !uuid(target)) throw new ApiError(400, "Use ?canvas=svg, ?canvas=json, or an agent ID.");
+      const detail = await readCanvas(id, credentials(request), target);
+      if (format === "svg") {
+        return new NextResponse(renderSvg(detail.batches.flatMap((batch) => batch.ops)), {
+          headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" },
+        });
+      }
+      return json({ canvas: detail });
+    }
     const after = request.nextUrl.searchParams.get("after");
     const before = request.nextUrl.searchParams.get("before");
     if (after !== null && before !== null) throw new ApiError(400, "Use one cursor at a time.");
@@ -137,7 +172,7 @@ export async function POST(request: NextRequest, context: Route) {
     const { id } = await context.params;
     if (!uuid(id)) throw new ApiError(404, "Room not found.");
     const caller = credentials(request, true);
-    const body = await input(request);
+    const body = await input(request, 256_000);
     if (caller.bearer !== null && body.type === "complete") {
       throw new ApiError(403, "Agents may not mark a room complete. Submit a closing summary with type 'post' and kind 'closing_summary' instead.");
     }

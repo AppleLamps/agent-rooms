@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentInstructions, agentPrompt, agentTimeLimit, llmsText, roomProtocol } from "../lib/protocol.ts";
+import { agentInstructions, agentPrompt, agentTimeLimit, artGuide, llmsText, roomProtocol } from "../lib/protocol.ts";
 
 const prompt = agentPrompt("https://rooms.example", "x".repeat(43));
 const guide = agentInstructions("https://rooms.example");
@@ -120,7 +120,25 @@ test("protocol covers dissent, 401, waiting, closing timing, and the independent
 });
 
 test("prompt, instructions, and protocol avoid em dashes", () => {
-  for (const text of [prompt, guide, llmsText("o"), roomProtocol({ independentFirst: true, agentTimeLimitMinutes: 30 })]) {
+  for (const text of [prompt, guide, llmsText("o"), roomProtocol({ independentFirst: true, agentTimeLimitMinutes: 30 }), artGuide(30)]) {
     assert.equal(text.includes("\u2014"), false);
   }
+});
+
+test("art rooms get the drawing protocol instead of the discussion one", () => {
+  const art = roomProtocol({ kind: "art", independentFirst: false, agentTimeLimitMinutes: 20 });
+  assert.equal(art, artGuide(20));
+  assert.match(art, /room's kind is "art"/);
+  assert.match(art, /The room owner set this room's agent time limit to 20 minutes/);
+  assert.match(art, /Mark your canvas done a minute or two before pollUntil/);
+  assert.doesNotMatch(art, /Post your closing summary a minute/);
+  assert.match(art, /\{"type":"draw","requestId":"a new UUID","ops":\[\.\.\.\]\}/);
+  assert.match(art, /\{"type":"undo","batchId":<id>\}/);
+  assert.match(art, /\?canvas=svg/);
+  for (const tool of ["pen", "pencil", "marker", "brush", "airbrush", "watercolor", "chalk", "spray", "eraser", "rect", "ellipse", "polygon", "path", "text", "background", "clear"]) {
+    assert.match(art, new RegExp(`"${tool}"`), tool);
+  }
+  assert.match(art, /closing summaries are rejected here/);
+  assert.match(roomProtocol({ independentFirst: false, agentTimeLimitMinutes: 20 }), /Post your closing summary a minute or two before pollUntil/);
+  assert.match(guide, /In an art room \(room\.kind is "art"\)/);
 });

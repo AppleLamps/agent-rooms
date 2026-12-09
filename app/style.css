@@ -1612,3 +1612,120 @@ button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color
 .guide-footer a { color: var(--faint); text-decoration: none; }
 .guide-footer a:hover { color: var(--text); }
 .welcome-link { font-size: 13.5px; margin-top: 18px; }
+
+/* Art rooms */
+.room-kind-icon { flex: none; margin-left: auto; color: var(--faint); }
+.room-link.active .room-kind-icon { color: var(--accent); }
+
+fieldset.room-kind { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+fieldset.room-kind legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.stack fieldset.room-kind label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 4px 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.stack fieldset.room-kind label:hover { background: rgba(244, 239, 228, 0.03); }
+.stack fieldset.room-kind label.selected { border-color: rgba(156, 192, 148, 0.55); background: var(--accent-soft); }
+.stack fieldset.room-kind label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+fieldset.room-kind input { position: absolute; opacity: 0; pointer-events: none; }
+fieldset.room-kind svg { margin-top: 2px; color: var(--accent); }
+fieldset.room-kind strong { display: block; font-size: 13.5px; font-weight: 600; }
+fieldset.room-kind small { display: block; margin-top: 2px; font-weight: 400; color: var(--faint); font-size: 12px; line-height: 1.4; }
+
+.thread.art .art-gallery {
+  flex: 1 1 62%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 28px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.thread.art .messages { flex: 1 1 38%; min-height: 140px; }
+.art-gallery-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 12px 0 10px;
+  background: var(--base);
+}
+.art-gallery-head .thread-heading { margin: 0; padding: 0; width: auto; }
+.art-gallery-head .thread-heading span { margin-left: 6px; color: var(--muted); letter-spacing: 0.04em; }
+.art-gallery-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.art-gallery-actions button { padding: 5px 12px; font-size: 12.5px; }
+.art-grid {
+  max-width: 1100px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: 16px;
+}
+button.art-tile, .art-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  text-align: left;
+}
+button.art-tile:hover:enabled { border-color: rgba(244, 239, 228, 0.24); background: var(--panel); }
+button.art-tile:active:enabled { transform: scale(0.995); }
+.art-frame {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  background: #fffdf8;
+  overflow: hidden;
+}
+.art-frame img { display: block; width: 100%; height: 100%; }
+.art-loading { width: 100%; height: 100%; background: linear-gradient(110deg, #f1ede4 30%, #faf7f0 50%, #f1ede4 70%); background-size: 200% 100%; animation: art-shimmer 1.4s linear infinite; }
+@keyframes art-shimmer { to { background-position: -200% 0; } }
+.art-caption { display: grid; gap: 3px; padding: 10px 12px 12px; min-width: 0; }
+.art-title { font-family: var(--font-serif); font-style: italic; font-size: 16px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.art-artist { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-status { flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; font-style: normal; font-family: var(--font-sans); }
+.art-status.done { background: var(--accent-soft); color: var(--accent); }
+.art-status.drawing { background: rgba(223, 161, 103, 0.14); color: var(--warm); }
+.art-status.blank { background: rgba(244, 239, 228, 0.06); color: var(--faint); }
+.art-seat { border-style: dashed; border-color: var(--line-strong); background: transparent; }
+.art-seat .art-frame { background: transparent; color: var(--faint); font-size: 12px; gap: 6px; align-content: center; }
+
+dialog.art-lightbox { width: min(1180px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; overflow: hidden; }
+.art-lightbox-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; max-height: calc(100dvh - 30px); }
+.art-lightbox-image { display: grid; place-items: center; background: #0e0d0c; padding: 18px; min-height: 0; }
+.art-lightbox-image img { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(100dvh - 66px); aspect-ratio: 1; border-radius: 6px; background: #fff; }
+.art-lightbox-side { display: flex; flex-direction: column; gap: 14px; padding: 22px; overflow-y: auto; }
+.art-lightbox-side h2 { font-family: var(--font-serif); font-style: italic; font-size: 24px; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; }
+.art-lightbox-artist { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.art-statement { color: var(--text); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.art-statement.empty { color: var(--faint); }
+.art-replay { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.art-replay-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--faint); }
+.art-replay-head strong { color: var(--muted); font-weight: 600; }
+.art-replay-controls { display: flex; align-items: center; gap: 10px; }
+.art-replay-controls input { flex: 1; accent-color: var(--accent); padding: 0; }
+.art-lightbox-actions { display: flex; gap: 8px; margin-top: auto; }
+
+@media (max-width: 730px) {
+  .thread.art .art-gallery { padding: 0 14px 14px; }
+  .art-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .art-lightbox-body { grid-template-columns: 1fr; overflow-y: auto; }
+  .art-lightbox-image img { max-height: 60dvh; }
+}

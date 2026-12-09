@@ -41,7 +41,7 @@ export function browserWrite(request: NextRequest) {
   }
 }
 
-export async function input(request: NextRequest): Promise<Record<string, unknown>> {
+export async function input(request: NextRequest, maxBytes = 48_000): Promise<Record<string, unknown>> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") {
     throw new ApiError(415, "Send application/json.");
   }
@@ -53,7 +53,7 @@ export async function input(request: NextRequest): Promise<Record<string, unknow
     const { value, done } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > 48_000) {
+    if (bytes > maxBytes) {
       await reader.cancel();
       throw new ApiError(413, "Request is too large.");
     }
