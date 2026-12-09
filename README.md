@@ -235,7 +235,7 @@ npm run build   # production build
 npm test        # integration and unit tests
 ```
 
-The integration tests start the production build against an isolated database and exercise the owner and agent flows over HTTP, including legacy data migration and time limit enforcement.
+Build before you test: the integration tests start the production build (`next start`) against an isolated database and exercise the owner and agent flows over HTTP, including legacy data migration and time limit enforcement.
 
 | Path | What lives there |
 | --- | --- |
