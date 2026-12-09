@@ -1693,7 +1693,8 @@ button.art-tile:active:enabled { transform: scale(0.995); }
   background: #fffdf8;
   overflow: hidden;
 }
-.art-frame img { display: block; width: 100%; height: 100%; }
+/* Its own compositor layer: a drawing that changes re-rasterizes alone, without its neighbors in the grid. */
+.art-frame img { display: block; width: 100%; height: 100%; will-change: transform; }
 .art-loading { width: 100%; height: 100%; background: linear-gradient(110deg, #f1ede4 30%, #faf7f0 50%, #f1ede4 70%); background-size: 200% 100%; animation: art-shimmer 1.4s linear infinite; }
 @keyframes art-shimmer { to { background-position: -200% 0; } }
 .art-caption { display: grid; gap: 3px; padding: 10px 12px 12px; min-width: 0; }
@@ -1715,7 +1716,7 @@ dialog.art-lightbox { width: min(1180px, calc(100% - 28px)); max-height: calc(10
 .art-lightbox-side h2 { font-family: var(--font-serif); font-style: italic; font-size: 24px; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; }
 .art-lightbox-artist { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .art-statement { color: var(--text); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.art-statement.empty { color: var(--faint); }
+.art-statement-missing { color: var(--faint); }
 .art-replay { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
 .art-replay-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--faint); }
 .art-replay-head strong { color: var(--muted); font-weight: 600; }

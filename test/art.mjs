@@ -67,7 +67,7 @@ test("the renderer draws every tool and honors clear and eraser", () => {
   assert.match(svg, /<mask id="m\d+"/);
   assert.match(svg, /<g mask="url\(#m\d+\)">/);
   assert.match(svg, /feTurbulence/);
-  assert.match(svg, /<circle /, "spray scatters dots");
+  assert.ok((svg.match(/<g fill="none" stroke="#123456" stroke-linecap="round">.*?<\/g>/)?.[0].match(/h0/g)?.length ?? 0) >= 20, "spray scatters dots");
   assert.equal(renderSvg(all), svg, "rendering is deterministic");
 
   const cleared = parseOps([{ tool: "background", fill: "#ff0000" }, { tool: "clear" }, { tool: "pen", color: "#00ff00", points: [[1, 1]] }]);

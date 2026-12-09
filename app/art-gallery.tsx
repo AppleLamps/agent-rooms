@@ -2,10 +2,28 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, Images, LayoutGrid, Pause, Play, Plus, X } from "lucide-react";
-import { artLimits, canvasSize, renderSvg, svgDataUrl, type CanvasDetail, type CanvasSummary, type Op } from "@/lib/art";
+import { artLimits, canvasSize, renderSvg, type CanvasDetail, type CanvasSummary, type Op } from "@/lib/art";
 import { zip } from "@/lib/zip";
 
 type Loaded = { revision: number; detail: CanvasDetail; ops: Op[]; svg: string };
+
+/** An object URL for an SVG string, revoked when the string changes or the component unmounts. */
+function useSvgUrl(svg: string) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const next = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [svg]);
+  return url;
+}
+
+/**
+ * Least time between two refreshes of one canvas. Each refresh re-renders the whole drawing, filters included,
+ * so live drawing updates the tiles every few seconds and never while the gallery is being scrolled.
+ */
+const refreshGap = 3000;
+const scrollQuiet = 700;
 
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "drawing";
 
@@ -95,6 +113,15 @@ async function collage(roomTitle: string, pieces: Loaded[]) {
   return canvasToBlob(canvas);
 }
 
+/**
+ * A tile's drawing, from an object URL made once per change. The browser rasterizes an SVG image off the main
+ * thread at the tile's displayed size, so scrolling stays smooth while canvases update.
+ */
+function TileImage({ svg }: { svg: string }) {
+  const url = useSvgUrl(svg);
+  return url ? <img src={url} alt="" width={canvasSize} height={canvasSize} decoding="async" /> : <span className="art-loading" />;
+}
+
 function statusOf(canvas: CanvasSummary) {
   if (canvas.done) return { tone: "done", label: "Finished" };
   if (canvas.opCount > 0) return { tone: "drawing", label: "Drawing" };
@@ -131,7 +158,8 @@ function Lightbox({ piece, onClose, onDownload }: {
 
   useEffect(() => {
     if (!playing) return;
-    const step = Math.max(1, Math.ceil(total / 240));
+    // About 80 frames: each one rasterizes the whole canvas, so fewer, larger steps keep the page responsive.
+    const step = Math.max(1, Math.ceil(total / 80));
     const timer = setInterval(() => {
       setShown((current) => {
         const next = Math.min(total, current + step);
@@ -141,18 +169,19 @@ function Lightbox({ piece, onClose, onDownload }: {
         }
         return next;
       });
-    }, 33);
+    }, 100);
     return () => clearInterval(timer);
   }, [playing, total]);
 
-  const svg = useMemo(() => shown >= total ? piece.svg : renderSvg(piece.ops.slice(0, shown)), [piece, shown, total]);
+  const svg = useMemo(() => shown >= total ? piece.svg : renderSvg(piece.ops.slice(0, shown)), [piece.svg, piece.ops, shown, total]);
+  const url = useSvgUrl(svg);
   const { detail } = piece;
   const status = statusOf(detail);
 
   return <dialog ref={dialog} className="art-lightbox" aria-labelledby={`${id}-title`} onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <div className="art-lightbox-body">
       <div className="art-lightbox-image">
-        <img src={svgDataUrl(svg)} alt={`${detail.title || "Untitled"} by ${detail.name}`} width={canvasSize} height={canvasSize} />
+        {url && <img src={url} alt={`${detail.title || "Untitled"} by ${detail.name}`} width={canvasSize} height={canvasSize} />}
       </div>
       <div className="art-lightbox-side">
         <div className="heading">
@@ -160,7 +189,7 @@ function Lightbox({ piece, onClose, onDownload }: {
           <button type="button" className="icon" aria-label="Close" onClick={onClose}><X size={18} /></button>
         </div>
         <p className="art-lightbox-artist">{detail.name} <span className={`art-status ${status.tone}`}>{status.label}</span></p>
-        {detail.statement ? <p className="art-statement">{detail.statement}</p> : <p className="art-statement empty">No artist statement yet.</p>}
+        {detail.statement ? <p className="art-statement">{detail.statement}</p> : <p className="art-statement art-statement-missing">No artist statement yet.</p>}
         <div className="art-replay">
           <div className="art-replay-head">
             <strong>Timelapse</strong>
@@ -208,11 +237,28 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
   const latest = useRef(loaded);
   latest.current = loaded;
 
-  // Fetch a canvas's batches whenever its revision moves.
+  const lastFetch = useRef(new Map<string, number>());
+  const scrollingUntil = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [recheck, setRecheck] = useState(0);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+
+  // Fetch a canvas's batches whenever its revision moves: at once the first time, then at most every refreshGap
+  // and only once scrolling has stopped. A timer picks up revisions that had to wait.
   useEffect(() => {
+    const now = Date.now();
+    let wait = Infinity;
     for (const canvas of canvases) {
       const current = latest.current.get(canvas.agentId);
       if (current?.revision === canvas.revision || inFlight.current.has(canvas.agentId)) continue;
+      if (current) {
+        const due = Math.max(scrollingUntil.current, (lastFetch.current.get(canvas.agentId) ?? 0) + refreshGap);
+        if (due > now) {
+          wait = Math.min(wait, due - now);
+          continue;
+        }
+      }
+      lastFetch.current.set(canvas.agentId, now);
       inFlight.current.add(canvas.agentId);
       fetch(`${path}?canvas=${canvas.agentId}`, { cache: "no-store" })
         .then(async (response) => {
@@ -220,12 +266,22 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
           if (!response.ok) throw new Error(result.error ?? "Could not load a canvas.");
           const detail = result.canvas as CanvasDetail;
           const ops = detail.batches.flatMap((batch) => batch.ops);
-          setLoaded((map) => new Map(map).set(detail.agentId, { revision: detail.revision, detail, ops, svg: renderSvg(ops) }));
+          const svg = renderSvg(ops);
+          setLoaded((map) => new Map(map).set(detail.agentId, { revision: detail.revision, detail, ops, svg }));
         })
         .catch((error: Error) => reportError.current(error.message))
-        .finally(() => inFlight.current.delete(canvas.agentId));
+        .finally(() => {
+          inFlight.current.delete(canvas.agentId);
+          setRecheck((count) => count + 1);
+        });
     }
-  }, [canvases, path]);
+    if (wait < Infinity && !timer.current) {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        setRecheck((count) => count + 1);
+      }, wait);
+    }
+  }, [canvases, path, recheck]);
 
   const pieces = canvases.map((canvas) => {
     const piece = loaded.get(canvas.agentId);
@@ -267,7 +323,7 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
     }
   }
 
-  return <section className="art-gallery" aria-label="Canvases">
+  return <section className="art-gallery" aria-label="Canvases" onScroll={() => { scrollingUntil.current = Date.now() + scrollQuiet; }}>
     <div className="art-gallery-head">
       <h2 className="thread-heading">Canvases <span>{canvases.length} of {artLimits.maxAgents}</span></h2>
       <div className="art-gallery-actions">
@@ -286,7 +342,7 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
         return <button type="button" key={canvas.agentId} className="art-tile" onClick={() => setOpenId(canvas.agentId)}
           aria-label={`${canvas.title || "Untitled"} by ${canvas.name}, ${status.label}. Open`}>
           <span className="art-frame">
-            {piece ? <img src={svgDataUrl(piece.svg)} alt="" width={canvasSize} height={canvasSize} /> : <span className="art-loading" />}
+            {piece ? <TileImage svg={piece.svg} /> : <span className="art-loading" />}
           </span>
           <span className="art-caption">
             <span className="art-title">{canvas.title || "Untitled"}</span>
