@@ -11,7 +11,9 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
+    "gifenc": "^1.0.3",
     "lucide-react": "^1.88.0",
+    "mediabunny": "^1.66.5",
     "next": "^16.5.0",
     "pg": "^8.23.1",
     "react": "^19.3.1",
