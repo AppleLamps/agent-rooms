@@ -151,13 +151,20 @@ export async function GET(request: NextRequest, context: Route) {
       if (target !== "mine" && !uuid(target)) throw new ApiError(400, "Use ?canvas=svg, ?canvas=json, or an agent ID.");
       const preview = request.nextUrl.searchParams.get("preview");
       if (preview !== null && preview !== "tile" && preview !== "detail") throw new ApiError(400, "Use preview=tile or preview=detail.");
-      const detail = await readCanvas(id, credentials(request), target);
       if (preview !== null) {
-        const { renderPreview } = await import("@/lib/art-preview");
-        return new NextResponse(Uint8Array.from(await renderPreview(detail, preview)), {
-          headers: { "Content-Type": "image/webp", "Cache-Control": "no-store", "X-Canvas-Revision": String(detail.revision) },
+        const { canvasPreview } = await import("@/lib/art-preview");
+        const { image, revision } = await canvasPreview(id, credentials(request), target, preview);
+        // A revision's preview never changes, so the browser may keep it when the URL names that revision.
+        const pinned = request.nextUrl.searchParams.get("rev") === String(revision);
+        return new NextResponse(Uint8Array.from(image), {
+          headers: {
+            "Content-Type": "image/webp",
+            "Cache-Control": pinned ? "private, max-age=31536000, immutable" : "no-store",
+            "X-Canvas-Revision": String(revision),
+          },
         });
       }
+      const detail = await readCanvas(id, credentials(request), target);
       if (format === "svg") {
         return new NextResponse(renderSvg(detail.batches.flatMap((batch) => batch.ops)), {
           headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" },

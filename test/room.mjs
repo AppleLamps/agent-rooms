@@ -949,6 +949,12 @@ test("art rooms: private canvases, drawing, undo, the six-artist cap, and owner 
   assert.equal(preview.response.headers.get("cache-control"), "no-store");
   assert.equal(preview.response.headers.get("x-canvas-revision"), String(undone.canvas.revision));
   assert.equal(preview.data.toString("ascii", 8, 12), "WEBP");
+  const pinned = await request(`${tile}&rev=${undone.canvas.revision}`, { owner: true, binary: true });
+  assert.equal(pinned.response.headers.get("cache-control"), "private, max-age=31536000, immutable", "a preview named by its revision can be kept");
+  assert.deepEqual(pinned.data, preview.data, "a repeat request reuses the rendered preview");
+  const stale = await request(`${tile}&rev=${undone.canvas.revision - 1}`, { owner: true, binary: true });
+  assert.equal(stale.response.headers.get("cache-control"), "no-store", "an older revision gets the current preview, uncached");
+  assert.equal(stale.response.headers.get("x-canvas-revision"), String(undone.canvas.revision));
   await request(tile, { status: 404 });
   await request(tile, { token: bo.token, status: 403 });
   await request(`${path}?canvas=${ada.session.id}&preview=large`, { owner: true, status: 400 });

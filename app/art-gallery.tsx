@@ -50,8 +50,9 @@ function useArtPreview(path: string, canvas: CanvasSummary, size: PreviewSize, e
       void (async () => {
         let url: string | undefined;
         try {
-          const response = await fetch(`${path}?canvas=${canvas.agentId}&preview=${size}`, {
-            cache: "no-store", signal: controller.signal,
+          // Naming the revision lets the browser keep each preview; an older revision gets the current one.
+          const response = await fetch(`${path}?canvas=${canvas.agentId}&preview=${size}&rev=${requested.current}`, {
+            signal: controller.signal,
           });
           const version = response.headers.get("X-Canvas-Revision");
           if (!response.ok || version === null) throw new Error("Could not load the preview.");
@@ -242,6 +243,8 @@ function Lightbox({ path, canvas, onClose, onDownload }: {
   const requestedFrame = useRef<number | null>(null);
   const pendingFrame = useRef(false);
   const { url, failed } = useArtPreview(path, canvas, "detail", position === null);
+  // The tile is usually already in the browser cache, so it fills the lightbox while the sharp version renders.
+  const { url: tileUrl } = useArtPreview(path, canvas, "tile", position === null && !url);
   const total = position === null ? canvas.opCount : (replay?.total ?? canvas.opCount);
   const shown = position ?? total;
 
@@ -333,7 +336,8 @@ function Lightbox({ path, canvas, onClose, onDownload }: {
   }, [playing, position, replay, frame]);
 
   const status = statusOf(canvas);
-  const image = position === null ? url : (frame?.url ?? url);
+  const still = url ?? tileUrl;
+  const image = position === null ? still : (frame?.url ?? still);
   return <dialog ref={dialog} className="art-lightbox" aria-labelledby={`${id}-title`} onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <div className="art-lightbox-body">
       <div className="art-lightbox-image">

@@ -125,6 +125,14 @@ const schema = `
     unique (room_id, request_id)
   );
   create index if not exists canvas_batches_by_agent on canvas_batches (agent_id, id);
+  create table if not exists canvas_previews (
+    agent_id uuid not null references agents(id),
+    kind text not null,
+    revision integer not null,
+    image bytea not null,
+    created_at timestamptz not null default now(),
+    primary key (agent_id, kind)
+  );
   create table if not exists room_creation_limits (
     subject text primary key,
     window_start timestamptz not null,
