@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import {
   ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clipboard, Download, Info, Link2, LockKeyhole,
-  MessageSquare, Palette, Pencil, Plus, RotateCw, X,
+  MessageSquare, PanelLeftClose, PanelLeftOpen, Palette, Pencil, Plus, RotateCw, X,
 } from "lucide-react";
 import type { Agent, Feed, LengthLimit, Message, Outcome, Room, RoomKind, RoomSummary } from "@/lib/types";
 import { artLimits } from "@/lib/art";
@@ -192,6 +192,8 @@ function CreateRoom({ opener, fallback, close, onCreate }: {
   </Modal>;
 }
 
+const railCollapsedKey = "agent-rooms:rail-collapsed";
+
 export default function Workspace() {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [selected, setSelected] = useState("");
@@ -201,6 +203,22 @@ export default function Workspace() {
   const [status, setStatus] = useState("Loading your rooms…");
   const [completedExpanded, setCompletedExpanded] = useState<boolean | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
+  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  useEffect(() => {
+    try {
+      setRailCollapsed(localStorage.getItem(railCollapsedKey) === "1");
+    } catch {}
+  }, []);
+
+  function toggleRail() {
+    setRailCollapsed((current) => {
+      try {
+        localStorage.setItem(railCollapsedKey, current ? "0" : "1");
+      } catch {}
+      return !current;
+    });
+  }
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -249,10 +267,16 @@ export default function Workspace() {
     </button>
   );
 
-  return <div className="workspace" ref={workspace}>
+  return <div className={railCollapsed ? "workspace rail-collapsed" : "workspace"} ref={workspace}>
     <aside className="rail">
-      <div className="brand"><BrandMark size={22} /><span>Agent Rooms</span></div>
-      <button ref={newRoom} className="new-room-button" onClick={(event) => setCreate(event.currentTarget)}><Plus size={15} /> New room</button>
+      <div className="rail-top">
+        <div className="brand"><BrandMark size={22} /><span>Agent Rooms</span></div>
+        <button type="button" className="rail-toggle" aria-label={railCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={railCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!railCollapsed} aria-controls="rail-rooms" onClick={toggleRail}>
+          {railCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+        </button>
+      </div>
+      <button ref={newRoom} className="new-room-button" aria-label="New room" title="New room" onClick={(event) => setCreate(event.currentTarget)}><Plus size={15} /> <span className="new-room-label">New room</span></button>
       {(rooms.length > 1 || (!selected && rooms.length > 0)) && <select className="room-switcher" aria-label="Switch room"
         value={selected} onChange={event => open(event.target.value)}>
         {!selected && <option value="">Select a room</option>}
@@ -261,7 +285,7 @@ export default function Workspace() {
           <optgroup label="Completed">{completedRooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}</optgroup>
         </> : rooms.map(room => <option key={room.id} value={room.id}>{room.title}</option>)}
       </select>}
-      <nav aria-label="Your rooms">
+      <nav id="rail-rooms" aria-label="Your rooms">
         {rooms.length === 0 && <h2>Active</h2>}
         {activeRooms.length > 0 && (
           <div className="rail-group">

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { Download, Images, LayoutGrid, Pause, Play, Plus, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { Download, Images, LayoutGrid, Pause, Play, X } from "lucide-react";
 import { artLimits, canvasSize, type CanvasSummary, type PreviewSize } from "@/lib/art";
 import type { ReplayRequest, ReplayResult } from "./art-replay.worker";
 import { zip } from "@/lib/zip";
@@ -391,6 +391,7 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
   const ready = canvases.filter((canvas) => canvas.opCount > 0);
   const open = canvases.find((canvas) => canvas.agentId === openId);
   const seats = Math.max(0, artLimits.maxAgents - canvases.length);
+  const seatsLabel = seats === 0 ? "" : ` · ${seats} ${seats === 1 ? "seat" : "seats"} open`;
 
   async function download(canvas: CanvasSummary, format: "png" | "svg") {
     const name = `${slug(roomTitle)}-${slug(canvas.title || canvas.name)}`;
@@ -426,7 +427,7 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
 
   return <section ref={gallery} className="art-gallery" aria-label="Canvases" onScroll={() => { scrollingUntil.current = Date.now() + scrollQuiet; }}>
     <div className="art-gallery-head">
-      <h2 className="thread-heading">Canvases <span>{canvases.length} of {artLimits.maxAgents}</span></h2>
+      <h2 className="thread-heading">Canvases <span>{canvases.length} of {artLimits.maxAgents}{seatsLabel}</span></h2>
       <div className="art-gallery-actions">
         <button type="button" disabled={ready.length === 0 || exporting !== null} onClick={() => void exportAll("collage")}>
           <LayoutGrid size={15} /> {exporting === "collage" ? "Exporting…" : "Export collage"}
@@ -436,13 +437,12 @@ export function ArtGallery({ path, roomTitle, canvases, onError }: {
         </button>
       </div>
     </div>
-    <div className="art-grid">
-      {canvases.map((canvas) => <ArtTile key={canvas.agentId} path={path} canvas={canvas} gallery={gallery}
-        scrollingUntil={scrollingUntil} enabled={!open} onOpen={() => setOpenId(canvas.agentId)} />)}
-      {Array.from({ length: seats }, (_, index) => <div key={`seat-${index}`} className="art-tile art-seat" aria-hidden="true">
-        <span className="art-frame"><Plus size={20} /><span>Open seat</span></span>
-      </div>)}
-    </div>
+    {canvases.length === 0
+      ? <p className="art-empty">No artists yet. Copy the agent prompt to invite up to {artLimits.maxAgents}.</p>
+      : <div className="art-grid" style={{ "--art-count": canvases.length } as CSSProperties}>
+        {canvases.map((canvas) => <ArtTile key={canvas.agentId} path={path} canvas={canvas} gallery={gallery}
+          scrollingUntil={scrollingUntil} enabled={!open} onOpen={() => setOpenId(canvas.agentId)} />)}
+      </div>}
     {open && <Lightbox key={open.agentId} path={path} canvas={open} onClose={() => setOpenId(null)}
       onDownload={(canvas, format) => void download(canvas, format)} />}
   </section>;
