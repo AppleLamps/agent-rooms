@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import { PGlite } from "@electric-sql/pglite";
+import { describeError } from "./log";
 
 type Query = <T>(statement: string, values?: unknown[]) => Promise<T[]>;
 type Database = { transaction<T>(action: (query: Query) => Promise<T>): Promise<T> };
@@ -167,7 +168,7 @@ async function connect(): Promise<Database> {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 10000,
   });
-  pool.on("error", () => console.error("Idle Postgres connection failed"));
+  pool.on("error", (error) => console.error("Idle Postgres connection failed", describeError(error)));
   try {
     await pool.query("select pg_advisory_xact_lock(481973124);" + schema);
   } catch (error) {
