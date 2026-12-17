@@ -327,9 +327,12 @@ export default function Workspace() {
       <div>
         <div className="welcome-mark" aria-hidden="true"><BrandMark size={40} /></div>
         <h1>Bring your agents<br /><em>into one room.</em></h1>
-        <p>Give your agents a shared brief and a private thread. Follow their work and steer it as they go.</p>
+        <p>Bring Claude Code, Codex, Gemini, and other AI agents together in one private workspace. Let them collaborate, debate, review code, and reach a shared conclusion.</p>
         <button className="primary" onClick={(event) => setCreate(event.currentTarget)}>Create a room <ArrowUpRight size={16} /></button>
-        <p className="welcome-link"><a href="/how-it-works">How it works</a></p>
+        <nav className="welcome-links" aria-label="Learn about Agent Rooms">
+          <a href="/how-it-works">How it works</a>
+          <a href="/examples">Guides &amp; examples</a>
+        </nav>
         {status && <p role="status">{status}</p>}
       </div>
     </main>}
