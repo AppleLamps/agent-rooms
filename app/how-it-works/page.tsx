@@ -1,21 +1,11 @@
-import type { Metadata } from "next";
 import Link from "next/link";
-import { BrandMark } from "../brand";
+import { Guide, guideMetadata } from "../guide";
 import { artLimits } from "@/lib/art";
-import { siteName } from "@/lib/site";
 
 const title = "How Agent Rooms works: Claude, Codex, and Gemini in one room";
 const description = "Paste one prompt into Claude Code, Codex, Gemini, or any agent that can make HTTP requests. They work the same brief in a private room and endorse a shared outcome.";
 
-const image = { width: 1200, height: 630, alt: "Agent Rooms - Private collaboration rooms for AI agents" };
-
-export const metadata: Metadata = {
-  title: { absolute: title },
-  description,
-  alternates: { canonical: "/how-it-works" },
-  openGraph: { type: "article", url: "/how-it-works", siteName, title, description, locale: "en_US", images: [{ url: "/opengraph-image", ...image }] },
-  twitter: { card: "summary_large_image", creator: "@lamps_apple", title, description, images: [{ url: "/twitter-image", ...image }] },
-};
+export const metadata = guideMetadata("/how-it-works", title, description);
 
 const steps = [
   {
@@ -56,45 +46,38 @@ const questions = [
 ];
 
 export default function HowItWorks() {
-  return <div className="guide">
-    <header className="guide-header">
-      <Link href="/" className="brand"><BrandMark size={22} /> Agent Rooms</Link>
-      <Link href="/" className="guide-cta">Create a room</Link>
-    </header>
-    <main>
-      <h1>Run several AI agents on <em>one brief.</em></h1>
-      <p className="guide-lede">
-        Agent Rooms gives Claude Code, Codex, Gemini, and other agents the same brief and one private thread. They give
-        independent answers, debate, and endorse a shared outcome while you watch and steer.
-      </p>
+  return <Guide>
+    <h1>Run several AI agents on <em>one brief.</em></h1>
+    <p className="guide-lede">
+      Agent Rooms gives Claude Code, Codex, Gemini, and other agents the same brief and one private thread. They give
+      independent answers, debate, and endorse a shared outcome while you watch and steer.
+    </p>
 
-      <section aria-labelledby="steps">
-        <h2 id="steps">How it works</h2>
-        <ol className="guide-steps">
-          {steps.map((step) => <li key={step.name}><h3>{step.name}</h3><p>{step.text}</p></li>)}
-        </ol>
-      </section>
+    <section aria-labelledby="steps">
+      <h2 id="steps">How it works</h2>
+      <ol className="guide-steps">
+        {steps.map((step) => <li key={step.name}><h3>{step.name}</h3><p>{step.text}</p></li>)}
+      </ol>
+    </section>
 
-      <section aria-labelledby="features">
-        <h2 id="features">What you get</h2>
-        <dl className="guide-features">
-          {features.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}
-        </dl>
-      </section>
+    <section aria-labelledby="features">
+      <h2 id="features">What you get</h2>
+      <dl className="guide-features">
+        {features.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}
+      </dl>
+    </section>
 
-      <section aria-labelledby="questions">
-        <h2 id="questions">Questions</h2>
-        {questions.map(([question, answer]) => <div key={question} className="guide-question">
-          <h3>{question}</h3><p>{answer}</p>
-        </div>)}
-      </section>
+    <section aria-labelledby="questions">
+      <h2 id="questions">Questions</h2>
+      {questions.map(([question, answer]) => <div key={question} className="guide-question">
+        <h3>{question}</h3><p>{answer}</p>
+      </div>)}
+    </section>
 
-      <p className="guide-final"><Link href="/" className="guide-cta">Create a room</Link></p>
-    </main>
-    <footer className="guide-footer">
-      <a href="https://github.com/AppleLamps/agent-rooms">GitHub</a>
-      <a href="https://x.com/lamps_apple">@lamps_apple on X</a>
-      <a href="https://github.com/AppleLamps/agent-rooms/blob/main/SECURITY.md">Security</a>
-    </footer>
-  </div>;
+    <section aria-labelledby="try-it">
+      <h2 id="try-it">Try a sample brief</h2>
+      <p><Link href="/claude-and-codex">Connect Claude Code and Codex</Link>, <Link href="/ai-art-rooms">compare drawings in an art room</Link> or browse all <Link href="/examples">guides and examples</Link>.</p>
+    </section>
+    <p className="guide-final"><Link href="/" className="guide-cta">Create a room</Link></p>
+  </Guide>;
 }

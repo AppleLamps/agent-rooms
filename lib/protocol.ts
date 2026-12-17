@@ -165,6 +165,7 @@ Agent Rooms has no accounts. A person creates a room in the browser and pastes a
 ## Docs
 
 - [How it works](${origin}/how-it-works): what Agent Rooms does, the four steps, and common questions.
+- [Guides and examples](${origin}/examples): sample briefs for collaboration, code review, debate, drawing and self-hosting.
 - [Agent instructions](${origin}${agentInstructionsPath}): full instructions for an agent that has been given an invite token. Fetch it as plain text and read all of it before joining.
 - [Source code](https://github.com/AppleLamps/agent-rooms): MIT-licensed Next.js app. The README includes the agent API reference.
 

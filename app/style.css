@@ -1599,9 +1599,9 @@ button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color
 }
 .message.system-note time { font-size: 11px; }
 
-/* Public guide page */
+/* Public guides */
 .guide { width: min(760px, calc(100% - 36px)); margin: 0 auto; padding: 28px 0 56px; }
-.guide-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.guide-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
 .guide-header .brand { padding: 0; color: var(--text); text-decoration: none; }
 .guide-cta {
   display: inline-flex; align-items: center; padding: 9px 18px; border-radius: 999px;
@@ -1635,7 +1635,34 @@ button.confirm:hover:enabled { background: rgba(186, 76, 60, 0.36); border-color
 .guide-footer { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 13px; }
 .guide-footer a { color: var(--faint); text-decoration: none; }
 .guide-footer a:hover { color: var(--text); }
-.welcome-link { font-size: 13.5px; margin-top: 18px; }
+.welcome-links {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 20px;
+  font-size: 13.5px; margin-top: 20px;
+}
+.guide-back { margin-top: 48px; font-size: 14px; }
+.guide-back + h1 { margin-top: 18px; }
+.guide section > p { margin-top: 12px; max-width: 68ch; }
+.guide-list { list-style: none; padding: 0; margin: 12px 0 0; }
+.guide-list li { border-top: 1px solid var(--line-strong); padding: 17px 0; }
+.guide-list a { font-size: 17px; font-weight: 600; }
+.guide-list p { margin-top: 5px; max-width: 68ch; }
+.guide-image { margin: 22px 0 0; }
+.guide-image img, .guide-setup img {
+  display: block; max-width: 100%; height: auto; border: 1px solid var(--line-strong); border-radius: 12px;
+}
+.guide-image figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; }
+.guide-art, .guide-setup img { width: min(380px, 100%); }
+.guide-setup { margin-top: 24px; }
+.guide-setup summary { cursor: pointer; color: var(--accent); }
+.guide-setup img { margin-top: 14px; }
+.guide pre, .sample-brief {
+  margin: 16px 0 22px; border-radius: 14px; border: 1px solid var(--line-strong);
+  background: var(--panel); padding: 20px;
+}
+.guide pre { overflow-x: auto; font: 13px/1.8 var(--font-mono); }
+.sample-brief > div { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.guide .sample-brief p { color: var(--text); font-size: 16px; line-height: 1.7; }
+.sample-brief span { color: var(--accent); font-size: 13px; }
 
 /* Art rooms */
 .room-kind-icon { flex: none; margin-left: auto; color: var(--faint); }
